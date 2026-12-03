@@ -40,11 +40,11 @@
                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .conn { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
   .tile .mid { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile .bpm { font-size: min(46cqh, 30cqw); font-weight: 800; line-height: .95;
+  .tile .bpm { font-size: min(46cqh, 25cqw); font-weight: 800; line-height: .95;
                font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
   .tile .bpm small { font-size: .22em; color: var(--muted); font-weight: 500; margin-left: 2px; letter-spacing: 0; }
   .tile .side { text-align: right; display: flex; flex-direction: column; align-items: flex-end; }
-  .tile .pct { font-size: min(18cqh, 11cqw); font-weight: 700; color: var(--text); line-height: 1; }
+  .tile .pct { font-size: min(18cqh, 9cqw); font-weight: 700; color: var(--text); line-height: 1; }
   .tile .extra { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); margin-top: 2px; white-space: nowrap; }
   .tile canvas { width: 100%; height: 18cqh; display: block; flex: none; }
   @container (max-height: 150px) { .tile canvas { display: none; } }
@@ -53,7 +53,13 @@
              color: var(--muted); padding: 2px 6px; font-size: 14px; display: none; z-index: 1; }
   .tile:hover .x { display: block; }
   .tile.off { opacity: .5; }
-  .tile.z5 { background: #3a1a1e; }
+  /* ゾーンごとの背景色（文字が読める濃さに抑えた色） */
+  .tile.zone1 { background: #1c3352; }
+  .tile.zone2 { background: #17432f; }
+  .tile.zone3 { background: #574413; }
+  .tile.zone4 { background: #5e2c14; }
+  .tile.zone5 { background: #6b1a20; animation: pulse 1s ease-in-out infinite alternate; }
+  @keyframes pulse { to { background: #8a1f27; } }
   .legend { display: flex; flex: none; gap: 10px; padding: 4px 10px; padding-bottom: max(4px, env(safe-area-inset-bottom));
             font-size: 11px; color: var(--muted); flex-wrap: wrap; }
   .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px;
@@ -235,7 +241,7 @@ function updateTile(a) {
   const bpm = stale ? 0 : a.bpm;
   const z = zoneOf(bpm, max);
   a.el.style.borderTopColor = `var(--z${z})`;
-  a.el.classList.toggle("z5", z === 5);
+  for (let i = 1; i <= 5; i++) a.el.classList.toggle("zone" + i, z === i);
   a.el.classList.toggle("off", !a.connected || stale);
   a.bpmEl.firstChild.textContent = bpm || "--";
   a.pctEl.textContent = bpm ? `${Math.round(bpm / max * 100)}%` : "--%";
