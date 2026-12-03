@@ -10,43 +10,60 @@
     --z0: #5b6270; --z1: #4f8fd9; --z2: #3fb37f; --z3: #e3b23c; --z4: #e8743b; --z5: #e0434b;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); overflow: hidden;
+         display: flex; flex-direction: column; height: 100dvh;
          font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
-  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-           padding: 12px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0;
-           background: var(--bg); z-index: 2; }
-  header h1 { font-size: 18px; margin: 0 12px 0 0; }
+  header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: none;
+           padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top));
+           border-bottom: 1px solid var(--line); background: var(--bg); }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
   button { background: #262b36; color: var(--text); border: 1px solid #343a48; border-radius: 8px;
-           padding: 8px 14px; font-size: 14px; cursor: pointer; }
+           padding: 7px 12px; font-size: 14px; cursor: pointer; }
   button:hover { background: #2f3542; }
   button.primary { background: #3a6ee8; border-color: #3a6ee8; }
   button.rec { background: #b3262f; border-color: #b3262f; }
   .spacer { flex: 1; }
   .status { color: var(--muted); font-size: 13px; }
-  #warn { display: none; margin: 12px 16px; padding: 10px 14px; border-radius: 8px;
-          background: #3a2a12; color: #f3c98b; font-size: 14px; line-height: 1.6; }
-  #grid { display: grid; gap: 12px; padding: 16px;
-          grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
-  .tile { background: var(--panel); border-radius: 14px; padding: 12px 14px; position: relative;
-          border-top: 6px solid var(--z0); transition: border-color .3s; }
-  .tile .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .tile .name { font-weight: 600; font-size: 16px; cursor: pointer; overflow: hidden;
-                text-overflow: ellipsis; white-space: nowrap; }
-  .tile .conn { font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .tile .bpm { font-size: 64px; font-weight: 700; line-height: 1; margin: 8px 0 2px;
-               font-variant-numeric: tabular-nums; }
-  .tile .bpm small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 4px; }
-  .tile .meta { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
-  .tile .pct { font-size: 20px; font-weight: 600; color: var(--text); }
-  .tile canvas { width: 100%; height: 48px; display: block; margin-top: 8px; }
-  .tile .x { position: absolute; top: 8px; right: 10px; background: none; border: none;
-             color: var(--muted); padding: 2px 6px; font-size: 16px; display: none; }
+  #warn { display: none; flex: none; margin: 8px 10px 0; padding: 8px 12px; border-radius: 8px;
+          background: #3a2a12; color: #f3c98b; font-size: 13px; line-height: 1.5; }
+  /* 画面いっぱいに全員を並べる（列数・行数は JS が人数と画面の形から決める） */
+  #grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 6px;
+          grid-template-columns: 1fr; grid-template-rows: 1fr; }
+  .tile { background: var(--panel); border-radius: 10px; position: relative; overflow: hidden;
+          border-top: 5px solid var(--z0); transition: border-color .3s, background .3s;
+          container-type: size; min-width: 0; min-height: 0; }
+  .tile .in { position: absolute; inset: 0; display: flex; flex-direction: column;
+              padding: clamp(4px, 4cqmin, 12px) clamp(6px, 5cqmin, 14px); }
+  .tile .top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+  .tile .name { font-weight: 700; font-size: clamp(12px, min(11cqh, 9cqw), 28px); cursor: pointer;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile .conn { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
+  .tile .mid { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .tile .bpm { font-size: min(46cqh, 30cqw); font-weight: 800; line-height: .95;
+               font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .tile .bpm small { font-size: .22em; color: var(--muted); font-weight: 500; margin-left: 2px; letter-spacing: 0; }
+  .tile .side { text-align: right; display: flex; flex-direction: column; align-items: flex-end; }
+  .tile .pct { font-size: min(18cqh, 11cqw); font-weight: 700; color: var(--text); line-height: 1; }
+  .tile .extra { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); margin-top: 2px; white-space: nowrap; }
+  .tile canvas { width: 100%; height: 18cqh; display: block; flex: none; }
+  @container (max-height: 150px) { .tile canvas { display: none; } }
+  @container (max-height: 110px) { .tile .extra { display: none; } }
+  .tile .x { position: absolute; bottom: 4px; right: 6px; background: none; border: none;
+             color: var(--muted); padding: 2px 6px; font-size: 14px; display: none; z-index: 1; }
   .tile:hover .x { display: block; }
   .tile.off { opacity: .5; }
-  .legend { display: flex; gap: 10px; padding: 0 16px 16px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+  .tile.z5 { background: #3a1a1e; }
+  .legend { display: flex; flex: none; gap: 10px; padding: 4px 10px; padding-bottom: max(4px, env(safe-area-inset-bottom));
+            font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px;
                          border-radius: 2px; margin-right: 4px; background: var(--c); }
-  .empty { grid-column: 1/-1; text-align: center; color: var(--muted); padding: 60px 0; line-height: 1.9; }
+  .empty { grid-column: 1/-1; align-self: center; text-align: center; color: var(--muted); line-height: 1.9; }
+  @media (max-width: 600px) {
+    header h1 { display: none; }
+    button { padding: 6px 9px; font-size: 13px; }
+    .legend .hint { display: none; }
+  }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; }
   dialog label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
   dialog input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--line);
@@ -76,7 +93,7 @@
   <span style="--c:var(--z3)">Z3 70–80%</span>
   <span style="--c:var(--z4)">Z4 80–90%</span>
   <span style="--c:var(--z5)">Z5 90%以上</span>
-  <span>（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
+  <span class="hint">（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
 </div>
 
 <dialog id="editDlg">
@@ -157,10 +174,14 @@ function createAthlete(key, defaultName, device) {
   el.className = "tile off";
   el.innerHTML = `
     <button class="x" title="外す">✕</button>
-    <div class="top"><div class="name"></div><div class="conn">接続中…</div></div>
-    <div class="bpm">--<small>bpm</small></div>
-    <div class="meta"><span class="pct">--%</span><span class="extra"></span></div>
-    <canvas></canvas>`;
+    <div class="in">
+      <div class="top"><div class="name"></div><div class="conn">接続中…</div></div>
+      <div class="mid">
+        <div class="bpm">--<small>bpm</small></div>
+        <div class="side"><span class="pct">--%</span><span class="extra"></span></div>
+      </div>
+      <canvas></canvas>
+    </div>`;
   const a = {
     key, device, el, bpm: 0, last: 0, history: [], battery: null, contact: null, connected: false,
     nameEl: el.querySelector(".name"), connEl: el.querySelector(".conn"),
@@ -214,6 +235,7 @@ function updateTile(a) {
   const bpm = stale ? 0 : a.bpm;
   const z = zoneOf(bpm, max);
   a.el.style.borderTopColor = `var(--z${z})`;
+  a.el.classList.toggle("z5", z === 5);
   a.el.classList.toggle("off", !a.connected || stale);
   a.bpmEl.firstChild.textContent = bpm || "--";
   a.pctEl.textContent = bpm ? `${Math.round(bpm / max * 100)}%` : "--%";
@@ -248,6 +270,25 @@ function drawSpark(a) {
   ctx.stroke();
 }
 
+// 人数と画面の形から、全員がスクロールなしで一番大きく見える列数を選ぶ
+function layoutGrid() {
+  const n = athletes.size;
+  if (n === 0) { grid.style.gridTemplateColumns = "1fr"; grid.style.gridTemplateRows = "1fr"; return; }
+  const W = grid.clientWidth - 12, H = grid.clientHeight - 12, gap = 6;
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const w = (W - gap * (cols - 1)) / cols, h = (H - gap * (rows - 1)) / rows;
+    // 数字が収まる大きさ（横長タイル向けに 高さ と 幅の0.65倍 の小さい方）を最大化
+    const score = Math.min(h, w * 0.65);
+    if (!best || score > best.score) best = { cols, rows, score };
+  }
+  grid.style.gridTemplateColumns = `repeat(${best.cols}, minmax(0, 1fr))`;
+  grid.style.gridTemplateRows = `repeat(${best.rows}, minmax(0, 1fr))`;
+}
+window.addEventListener("resize", layoutGrid);
+new ResizeObserver(layoutGrid).observe(grid);
+
 function renderEmpty() {
   let e = grid.querySelector(".empty");
   if (athletes.size === 0 && !e) {
@@ -256,6 +297,7 @@ function renderEmpty() {
     e.innerHTML = "心拍計を胸に着けて（電極を少し湿らせると早く反応します）<br>「＋ 心拍計を追加」から1台ずつ選んでください。<br>機材がなくても「デモ」で動きを試せます。";
     grid.appendChild(e);
   } else if (athletes.size > 0 && e) e.remove();
+  layoutGrid();
 }
 
 // ---- Bluetooth connect ----
