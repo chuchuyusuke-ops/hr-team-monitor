@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>チーム心拍モニター</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --text: #e8eaf0; --muted: #8b91a1; --line: #2a2f3a;
+    --z0: #5b6270; --z1: #4f8fd9; --z2: #3fb37f; --z3: #e3b23c; --z4: #e8743b; --z5: #e0434b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+           padding: 12px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0;
+           background: var(--bg); z-index: 2; }
+  header h1 { font-size: 18px; margin: 0 12px 0 0; }
+  button { background: #262b36; color: var(--text); border: 1px solid #343a48; border-radius: 8px;
+           padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  button:hover { background: #2f3542; }
+  button.primary { background: #3a6ee8; border-color: #3a6ee8; }
+  button.rec { background: #b3262f; border-color: #b3262f; }
+  .spacer { flex: 1; }
+  .status { color: var(--muted); font-size: 13px; }
+  #warn { display: none; margin: 12px 16px; padding: 10px 14px; border-radius: 8px;
+          background: #3a2a12; color: #f3c98b; font-size: 14px; line-height: 1.6; }
+  #grid { display: grid; gap: 12px; padding: 16px;
+          grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  .tile { background: var(--panel); border-radius: 14px; padding: 12px 14px; position: relative;
+          border-top: 6px solid var(--z0); transition: border-color .3s; }
+  .tile .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .tile .name { font-weight: 600; font-size: 16px; cursor: pointer; overflow: hidden;
+                text-overflow: ellipsis; white-space: nowrap; }
+  .tile .conn { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .tile .bpm { font-size: 64px; font-weight: 700; line-height: 1; margin: 8px 0 2px;
+               font-variant-numeric: tabular-nums; }
+  .tile .bpm small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .tile .meta { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+  .tile .pct { font-size: 20px; font-weight: 600; color: var(--text); }
+  .tile canvas { width: 100%; height: 48px; display: block; margin-top: 8px; }
+  .tile .x { position: absolute; top: 8px; right: 10px; background: none; border: none;
+             color: var(--muted); padding: 2px 6px; font-size: 16px; display: none; }
+  .tile:hover .x { display: block; }
+  .tile.off { opacity: .5; }
+  .legend { display: flex; gap: 10px; padding: 0 16px 16px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                         border-radius: 2px; margin-right: 4px; background: var(--c); }
+  .empty { grid-column: 1/-1; text-align: center; color: var(--muted); padding: 60px 0; line-height: 1.9; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; }
+  dialog label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
+  dialog input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--line);
+                 background: #0f1115; color: var(--text); font-size: 15px; }
+  dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<header>
+  <h1>❤ チーム心拍モニター</h1>
+  <button class="primary" id="addBtn">＋ 心拍計を追加</button>
+  <button id="recBtn">● 記録開始</button>
+  <button id="csvBtn" disabled>CSV保存</button>
+  <button id="sumBtn" disabled>集計</button>
+  <button id="demoBtn">デモ</button>
+  <div class="spacer"></div>
+  <span class="status" id="status"></span>
+</header>
+<div id="warn"></div>
+<div id="grid"></div>
+<div class="legend">
+  <span style="--c:var(--z1)">Z1 50–60%</span>
+  <span style="--c:var(--z2)">Z2 60–70%</span>
+  <span style="--c:var(--z3)">Z3 70–80%</span>
+  <span style="--c:var(--z4)">Z4 80–90%</span>
+  <span style="--c:var(--z5)">Z5 90%以上</span>
+  <span>（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
+</div>
+
+<dialog id="editDlg">
+  <form method="dialog">
+    <div style="font-weight:600">選手の設定</div>
+    <label>名前</label><input id="fName">
+    <label>最大心拍数（空欄なら 220 − 年齢）</label><input id="fMax" type="number" min="100" max="240">
+    <label>年齢</label><input id="fAge" type="number" min="5" max="100">
+    <div class="row"><button value="cancel">キャンセル</button><button value="ok" class="primary">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="sumDlg">
+  <div style="font-weight:600;margin-bottom:8px">記録の集計</div>
+  <div id="sumBody"></div>
+  <div class="row" style="display:flex;justify-content:flex-end;margin-top:12px">
+    <button onclick="sumDlg.close()">閉じる</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const HR_SERVICE = "heart_rate";
+const HR_MEASUREMENT = "heart_rate_measurement";
+const BATTERY_SERVICE = "battery_service";
+const BATTERY_LEVEL = "battery_level";
+const STORE_KEY = "hrTeamMonitor.profiles.v1";
+const HISTORY_SEC = 120;
+
+const $ = (id) => document.getElementById(id);
+const grid = $("grid");
+const profiles = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+const athletes = new Map(); // key -> athlete
+let recording = null;       // { start, rows: [ {t, values:{key:bpm}} ], keys:Set }
+let wakeLock = null;
+
+function saveProfiles() { localStorage.setItem(STORE_KEY, JSON.stringify(profiles)); }
+
+function maxHrOf(a) {
+  const p = profiles[a.key] || {};
+  if (p.maxHr) return +p.maxHr;
+  if (p.age) return 220 - +p.age;
+  return 190;
+}
+function zoneOf(bpm, maxHr) {
+  if (!bpm) return 0;
+  const pct = bpm / maxHr;
+  if (pct >= 0.9) return 5;
+  if (pct >= 0.8) return 4;
+  if (pct >= 0.7) return 3;
+  if (pct >= 0.6) return 2;
+  if (pct >= 0.5) return 1;
+  return 0;
+}
+
+// ---- Bluetooth Heart Rate Measurement (0x2A37) parser ----
+function parseHeartRate(dv) {
+  const flags = dv.getUint8(0);
+  const is16 = flags & 0x01;
+  const contactSupported = flags & 0x04;
+  const contact = contactSupported ? !!(flags & 0x02) : null;
+  const hasEnergy = flags & 0x08;
+  const hasRR = flags & 0x10;
+  let i = 1;
+  const bpm = is16 ? dv.getUint16(i, true) : dv.getUint8(i);
+  i += is16 ? 2 : 1;
+  if (hasEnergy) i += 2;
+  const rr = [];
+  if (hasRR) for (; i + 1 < dv.byteLength; i += 2) rr.push(dv.getUint16(i, true) / 1024 * 1000);
+  return { bpm, contact, rr };
+}
+
+// ---- tile UI ----
+function createAthlete(key, defaultName, device) {
+  if (athletes.has(key)) return athletes.get(key);
+  if (!profiles[key]) { profiles[key] = { name: defaultName }; saveProfiles(); }
+  const el = document.createElement("div");
+  el.className = "tile off";
+  el.innerHTML = `
+    <button class="x" title="外す">✕</button>
+    <div class="top"><div class="name"></div><div class="conn">接続中…</div></div>
+    <div class="bpm">--<small>bpm</small></div>
+    <div class="meta"><span class="pct">--%</span><span class="extra"></span></div>
+    <canvas></canvas>`;
+  const a = {
+    key, device, el, bpm: 0, last: 0, history: [], battery: null, contact: null, connected: false,
+    nameEl: el.querySelector(".name"), connEl: el.querySelector(".conn"),
+    bpmEl: el.querySelector(".bpm"), pctEl: el.querySelector(".pct"),
+    extraEl: el.querySelector(".extra"), canvas: el.querySelector("canvas"),
+    removed: false,
+  };
+  a.nameEl.onclick = () => editAthlete(a);
+  el.querySelector(".x").onclick = () => removeAthlete(a);
+  athletes.set(key, a);
+  renderEmpty();
+  grid.appendChild(el);
+  renderName(a);
+  return a;
+}
+function renderName(a) { a.nameEl.textContent = profiles[a.key]?.name || "名無し"; }
+
+function removeAthlete(a) {
+  a.removed = true;
+  clearInterval(a.demoTimer);
+  try { a.device?.gatt?.connected && a.device.gatt.disconnect(); } catch {}
+  a.el.remove();
+  athletes.delete(a.key);
+  renderEmpty();
+}
+
+function editAthlete(a) {
+  const p = profiles[a.key] || {};
+  $("fName").value = p.name || "";
+  $("fMax").value = p.maxHr || "";
+  $("fAge").value = p.age || "";
+  const dlg = $("editDlg");
+  dlg.onclose = () => {
+    if (dlg.returnValue !== "ok") return;
+    profiles[a.key] = { name: $("fName").value.trim() || p.name,
+                        maxHr: $("fMax").value || "", age: $("fAge").value || "" };
+    saveProfiles(); renderName(a); updateTile(a);
+  };
+  dlg.showModal();
+}
+
+function onSample(a, bpm, contact, rr) {
+  a.bpm = bpm; a.last = Date.now(); a.contact = contact;
+  if (rr && rr.length) a.lastRR = Math.round(rr[rr.length - 1]);
+  updateTile(a);
+}
+
+function updateTile(a) {
+  const max = maxHrOf(a);
+  const stale = Date.now() - a.last > 5000;
+  const bpm = stale ? 0 : a.bpm;
+  const z = zoneOf(bpm, max);
+  a.el.style.borderTopColor = `var(--z${z})`;
+  a.el.classList.toggle("off", !a.connected || stale);
+  a.bpmEl.firstChild.textContent = bpm || "--";
+  a.pctEl.textContent = bpm ? `${Math.round(bpm / max * 100)}%` : "--%";
+  const bits = [];
+  if (a.contact === false) bits.push("装着不良");
+  if (a.lastRR && !stale) bits.push(`RR ${a.lastRR}ms`);
+  if (a.battery != null) bits.push(`🔋${a.battery}%`);
+  a.extraEl.textContent = bits.join(" · ");
+}
+
+function drawSpark(a) {
+  const c = a.canvas, dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const hist = a.history;
+  if (hist.length < 2) return;
+  const vals = hist.filter(Boolean);
+  if (!vals.length) return;
+  const lo = Math.min(...vals) - 5, hi = Math.max(...vals) + 5;
+  ctx.strokeStyle = "#cfd5e2"; ctx.lineWidth = 1.5; ctx.beginPath();
+  let started = false;
+  hist.forEach((v, i) => {
+    const x = (i / (HISTORY_SEC - 1)) * w;
+    if (!v) { started = false; return; }
+    const y = h - ((v - lo) / (hi - lo)) * h;
+    started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    started = true;
+  });
+  ctx.stroke();
+}
+
+function renderEmpty() {
+  let e = grid.querySelector(".empty");
+  if (athletes.size === 0 && !e) {
+    e = document.createElement("div");
+    e.className = "empty";
+    e.innerHTML = "心拍計を胸に着けて（電極を少し湿らせると早く反応します）<br>「＋ 心拍計を追加」から1台ずつ選んでください。<br>機材がなくても「デモ」で動きを試せます。";
+    grid.appendChild(e);
+  } else if (athletes.size > 0 && e) e.remove();
+}
+
+// ---- Bluetooth connect ----
+async function addDevice() {
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [HR_SERVICE] }],
+      optionalServices: [BATTERY_SERVICE],
+    });
+    await attachDevice(device);
+  } catch (e) {
+    if (e.name !== "NotFoundError") setStatus("接続エラー: " + e.message);
+  }
+}
+
+async function attachDevice(device) {
+  const key = "ble:" + device.id;
+  if (athletes.has(key) && athletes.get(key).connected) return;
+  const a = createAthlete(key, device.name || "心拍計", device);
+  a.device = device;
+  if (!device._hrListener) {
+    device._hrListener = true;
+    device.addEventListener("gattserverdisconnected", () => {
+      a.connected = false; a.connEl.textContent = "再接続中…"; updateTile(a);
+      if (!a.removed) reconnect(a, 1);
+    });
+  }
+  await connectGatt(a);
+}
+
+async function connectGatt(a) {
+  a.connEl.textContent = "接続中…";
+  const server = await a.device.gatt.connect();
+  const svc = await server.getPrimaryService(HR_SERVICE);
+  const ch = await svc.getCharacteristic(HR_MEASUREMENT);
+  ch.addEventListener("characteristicvaluechanged", (ev) => {
+    const r = parseHeartRate(ev.target.value);
+    onSample(a, r.bpm, r.contact, r.rr);
+  });
+  await ch.startNotifications();
+  a.connected = true; a.connEl.textContent = "接続";
+  try {
+    const bs = await server.getPrimaryService(BATTERY_SERVICE);
+    const bl = await bs.getCharacteristic(BATTERY_LEVEL);
+    a.battery = (await bl.readValue()).getUint8(0);
+  } catch { /* battery is optional */ }
+  updateTile(a);
+  setStatus(`${athletes.size}台`);
+}
+
+async function reconnect(a, attempt) {
+  if (a.removed || a.connected) return;
+  try { await connectGatt(a); }
+  catch {
+    const wait = Math.min(30, 2 ** attempt);
+    a.connEl.textContent = `再接続待ち(${wait}s)`;
+    setTimeout(() => reconnect(a, attempt + 1), wait * 1000);
+  }
+}
+
+// Restore devices this browser was already allowed to use (Chrome with getDevices support)
+async function restoreKnownDevices() {
+  if (!navigator.bluetooth?.getDevices) return;
+  try {
+    const devices = await navigator.bluetooth.getDevices();
+    for (const d of devices) {
+      const key = "ble:" + d.id;
+      if (!profiles[key]) continue;
+      const a = createAthlete(key, d.name || "心拍計", d);
+      a.device = d;
+      a.connEl.textContent = "電波待ち…";
+      const ac = new AbortController();
+      d.addEventListener("advertisementreceived", async () => {
+        ac.abort();
+        try { await attachDevice(d); } catch {}
+      }, { once: true });
+      d.watchAdvertisements?.({ signal: ac.signal }).catch(() => {});
+    }
+  } catch {}
+}
+
+// ---- demo ----
+let demoCount = 0;
+function addDemo() {
+  const names = ["佐藤", "鈴木", "高橋", "田中", "伊藤", "渡辺", "山本", "中村"];
+  const n = 4;
+  for (let k = 0; k < n; k++) {
+    const idx = demoCount++;
+    const a = createAthlete("demo:" + idx, "デモ " + names[idx % names.length], null);
+    a.connected = true; a.connEl.textContent = "デモ";
+    let hr = 70 + Math.random() * 30, target = hr, phase = Math.random() * 6;
+    a.demoTimer = setInterval(() => {
+      phase += 0.02;
+      target = 115 + 55 * Math.sin(phase + idx) + (Math.random() - .5) * 10;
+      hr += (target - hr) * 0.08 + (Math.random() - .5) * 2;
+      const b = Math.round(hr);
+      onSample(a, b, true, [60000 / b]);
+    }, 1000);
+  }
+  setStatus(`${athletes.size}台`);
+}
+
+// ---- recording ----
+function tick() {
+  const now = Date.now();
+  for (const a of athletes.values()) {
+    const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
+    a.history.push(live);
+    if (a.history.length > HISTORY_SEC) a.history.shift();
+    updateTile(a); drawSpark(a);
+  }
+  if (recording) {
+    const values = {};
+    for (const a of athletes.values()) {
+      recording.keys.add(a.key);
+      values[a.key] = a.connected && now - a.last <= 5000 ? a.bpm : "";
+    }
+    recording.rows.push({ t: now, values });
+    const s = Math.floor((now - recording.start) / 1000);
+    $("recBtn").textContent = `■ 記録停止 ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+}
+
+async function toggleRec() {
+  const btn = $("recBtn");
+  if (!recording) {
+    recording = { start: Date.now(), rows: [], keys: new Set() };
+    btn.classList.add("rec");
+    $("csvBtn").disabled = true; $("sumBtn").disabled = true;
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+  } else {
+    recording.end = Date.now();
+    lastSession = recording; recording = null;
+    btn.classList.remove("rec"); btn.textContent = "● 記録開始";
+    $("csvBtn").disabled = false; $("sumBtn").disabled = false;
+    try { await wakeLock?.release(); } catch {}
+  }
+}
+let lastSession = null;
+
+function nameOf(key) { return profiles[key]?.name || key; }
+
+function exportCsv() {
+  const s = lastSession; if (!s) return;
+  const keys = [...s.keys];
+  const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const lines = [["時刻", "経過秒", ...keys.map(nameOf)].map(esc).join(",")];
+  for (const r of s.rows) {
+    const d = new Date(r.t);
+    lines.push([d.toLocaleTimeString("ja-JP"), Math.round((r.t - s.start) / 1000),
+                ...keys.map((k) => r.values[k] ?? "")].join(","));
+  }
+  const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
+  const d = new Date(s.start);
+  a.href = URL.createObjectURL(blob);
+  a.download = `heartrate_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}${String(d.getMinutes()).padStart(2,"0")}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function showSummary() {
+  const s = lastSession; if (!s) return;
+  let html = "<table><tr><th>名前</th><th>平均</th><th>最大</th><th>Z1</th><th>Z2</th><th>Z3</th><th>Z4</th><th>Z5</th></tr>";
+  const fmt = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  for (const k of s.keys) {
+    const vals = s.rows.map((r) => r.values[k]).filter((v) => v);
+    if (!vals.length) continue;
+    const max = maxHrOf({ key: k });
+    const zones = [0, 0, 0, 0, 0, 0];
+    vals.forEach((v) => zones[zoneOf(v, max)]++);
+    const avg = Math.round(vals.reduce((x, y) => x + y, 0) / vals.length);
+    html += `<tr><td>${nameOf(k).replace(/</g, "&lt;")}</td><td>${avg}</td><td>${Math.max(...vals)}</td>` +
+            zones.slice(1).map((z) => `<td>${fmt(z)}</td>`).join("") + "</tr>";
+  }
+  html += "</table>";
+  $("sumBody").innerHTML = html;
+  $("sumDlg").showModal();
+}
+
+function setStatus(t) { $("status").textContent = t; }
+
+// ---- init ----
+$("addBtn").onclick = addDevice;
+$("demoBtn").onclick = addDemo;
+$("recBtn").onclick = toggleRec;
+$("csvBtn").onclick = exportCsv;
+$("sumBtn").onclick = showSummary;
+document.addEventListener("visibilitychange", async () => {
+  if (recording && document.visibilityState === "visible") {
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+  }
+});
+
+if (!navigator.bluetooth) {
+  $("warn").style.display = "block";
+  $("warn").innerHTML = "このブラウザはWeb Bluetoothに対応していません。<br>" +
+    "Android・Windows・Mac・ChromebookのChrome / Edgeで開いてください（iPhone・iPadは「Bluefy」ブラウザを使用）。<br>" +
+    "ページは https:// で開く必要があります。";
+  $("addBtn").disabled = true;
+}
+renderEmpty();
+restoreKnownDevices();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>
