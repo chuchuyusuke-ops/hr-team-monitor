@@ -64,6 +64,17 @@
                  animation: beat var(--beat, 1s) ease-in-out infinite; }
   .tile.off .heart { animation: none; color: var(--z0); }
   @keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.22); } 30% { transform: scale(.95); } 45% { transform: scale(1.1); } }
+  .tile .chara { display: none; width: min(58cqh, 28cqw); aspect-ratio: 1; margin: -4% 0 -2%; }
+  .tile.has-chara .chara { display: block; }
+  .tile.has-chara .heart { width: min(11cqh, 7cqw); height: min(11cqh, 7cqw); }
+  .tile .pctrow { display: flex; align-items: center; gap: 3px; }
+  .tile .chara svg { width: 100%; height: 100%; overflow: visible; animation: bob 2.4s ease-in-out infinite; }
+  .tile.zone3 .chara svg, .tile.zone4 .chara svg { animation-duration: .9s; }
+  .tile.zone5 .chara svg { animation: shake .35s ease-in-out infinite; }
+  .tile.off .chara svg { animation: bob 4s ease-in-out infinite; }
+  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4%); } }
+  @keyframes shake { 0%, 100% { transform: translate(0, 0) rotate(0); } 25% { transform: translate(-3%, -2%) rotate(-3deg); }
+                     75% { transform: translate(3%, -2%) rotate(3deg); } }
   .tile .pct { font-family: var(--num); font-size: min(15cqh, 8cqw); font-weight: 800; color: var(--accent);
                line-height: 1; filter: brightness(.85); }
   .tile .extra { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
@@ -86,6 +97,8 @@
   dialog label { display: block; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
   dialog input { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
                  background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
+  dialog select { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
+                  background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
   dialog input:focus { outline: none; border-color: #ff8fb1; }
   dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
@@ -128,6 +141,8 @@
     <label>名前</label><input id="fName">
     <label>最大心拍数（空欄なら 220 − 年齢）</label><input id="fMax" type="number" min="100" max="240">
     <label>年齢</label><input id="fAge" type="number" min="5" max="100">
+    <label>キャラ（心拍に合わせて表情が変わります）</label>
+    <select id="fChara"><option value="">なし（ハートだけ）</option><option value="girl">女子</option><option value="boy">男子</option></select>
     <div class="row"><button value="cancel">キャンセル</button><button value="ok" class="primary">保存</button></div>
   </form>
 </dialog>
@@ -204,7 +219,7 @@ function createAthlete(key, defaultName, device) {
       <div class="top"><div class="avatar"></div><div class="name"></div><div class="conn">接続中…</div></div>
       <div class="mid">
         <div class="bpm">--<small>bpm</small></div>
-        <div class="side"><span class="heart"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.2 4.5 6.2 4.5c2.3 0 3.8 1.3 5.8 3.4 2-2.1 3.5-3.4 5.8-3.4 4 0 5.8 4.1 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg></span><span class="pct">--%</span><span class="extra"></span></div>
+        <div class="side"><div class="chara"></div><div class="pctrow"><span class="heart"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.2 4.5 6.2 4.5c2.3 0 3.8 1.3 5.8 3.4 2-2.1 3.5-3.4 5.8-3.4 4 0 5.8 4.1 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg></span><span class="pct">--%</span></div><span class="extra"></span></div>
       </div>
       <canvas></canvas>
     </div>`;
@@ -213,6 +228,7 @@ function createAthlete(key, defaultName, device) {
     nameEl: el.querySelector(".name"), connEl: el.querySelector(".conn"),
     bpmEl: el.querySelector(".bpm"), pctEl: el.querySelector(".pct"),
     extraEl: el.querySelector(".extra"), canvas: el.querySelector("canvas"),
+    charaEl: el.querySelector(".chara"), charaKey: "",
     removed: false,
   };
   a.nameEl.onclick = () => editAthlete(a);
@@ -243,11 +259,13 @@ function editAthlete(a) {
   $("fName").value = p.name || "";
   $("fMax").value = p.maxHr || "";
   $("fAge").value = p.age || "";
+  $("fChara").value = p.chara || "";
   const dlg = $("editDlg");
   dlg.onclose = () => {
     if (dlg.returnValue !== "ok") return;
     profiles[a.key] = { name: $("fName").value.trim() || p.name,
-                        maxHr: $("fMax").value || "", age: $("fAge").value || "" };
+                        maxHr: $("fMax").value || "", age: $("fAge").value || "",
+                        chara: $("fChara").value };
     saveProfiles(); renderName(a); updateTile(a);
   };
   dlg.showModal();
@@ -274,6 +292,57 @@ function updateTile(a) {
   if (a.lastRR && !stale) bits.push(`RR ${a.lastRR}ms`);
   if (a.battery != null) bits.push(`🔋${a.battery}%`);
   a.extraEl.textContent = bits.join(" · ");
+  const chara = profiles[a.key]?.chara || "";
+  a.el.classList.toggle("has-chara", !!chara);
+  const mood = !bpm ? "sleep" : "z" + z;
+  const ck = chara + mood;
+  if (chara && ck !== a.charaKey) { a.charaEl.innerHTML = charaSVG(chara, mood); }
+  a.charaKey = ck;
+}
+
+// ---- オリジナルキャラ：心拍ゾーンで表情が変わる ----
+// mood: sleep（データなし）, z0（安静）〜 z5（限界）
+function charaSVG(type, mood) {
+  const z = mood === "sleep" ? -1 : +mood.slice(1);
+  const ink = "#4a3b47", hair = type === "girl" ? "#7a4b38" : "#3f3340";
+  const skin = z === 5 ? "#ffd2c6" : "#ffe4d2";
+  const band = ["", "", "", "#5aa9ec", "#f4874b", "#ff3d6e"][Math.max(z, 0)];
+  const line = (d, w = 3) => `<path d="${d}" fill="none" stroke="${ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  let back = "", front = "";
+  if (type === "girl") {
+    // ツインテール＋リボン
+    back = `<ellipse cx="17" cy="60" rx="11" ry="16" fill="${hair}"/><ellipse cx="83" cy="60" rx="11" ry="16" fill="${hair}"/>`;
+    front = `<path d="M19 56 Q17 20 50 20 Q83 20 81 56 Q76 40 62 36 Q56 44 44 40 Q32 46 19 56Z" fill="${hair}"/>
+      <g fill="#ff6f9c"><path d="M14 38 L24 43 L14 48Z"/><path d="M34 38 L24 43 L34 48Z"/><circle cx="24" cy="43" r="3"/></g>`;
+  } else {
+    // ツンツン短髪
+    front = `<path d="M20 54 Q17 18 50 18 Q83 18 80 54 Q78 40 70 35 L66 42 L60 33 L53 41 L46 32 L40 41 L33 34 Q24 40 20 54Z" fill="${hair}"/>`;
+  }
+  const headband = band ? `<rect x="19" y="37" width="62" height="7" rx="3.5" fill="${band}"/>
+      <path d="M80 40 l10 -4 -3 7z M80 41 l9 6 -8 -1z" fill="${band}"/>` : "";
+  const blushA = [0.25, 0.3, 0.4, 0.5, 0.6, 0.8][Math.max(z, 0)];
+  const blush = `<ellipse cx="31" cy="65" rx="6" ry="3.5" fill="#ff7fa6" opacity="${blushA}"/><ellipse cx="69" cy="65" rx="6" ry="3.5" fill="#ff7fa6" opacity="${blushA}"/>`;
+  const dotEyes = `<circle cx="39" cy="56" r="3.8" fill="${ink}"/><circle cx="61" cy="56" r="3.8" fill="${ink}"/>
+      <circle cx="40.3" cy="54.6" r="1.2" fill="#fff"/><circle cx="62.3" cy="54.6" r="1.2" fill="#fff"/>`;
+  const closedEyes = line("M34 56 q5 4 10 0") + line("M56 56 q5 4 10 0");
+  const happyEyes = line("M34 58 q5 -6 10 0") + line("M56 58 q5 -6 10 0");
+  const squeezeEyes = line("M35 52 l7 4 -7 4") + line("M65 52 l-7 4 7 4");
+  const brows = (k) => line(`M33 ${46 - k} L44 ${49 + k}`, 2.6) + line(`M67 ${46 - k} L56 ${49 + k}`, 2.6);
+  const sweat = (x, y) => `<path d="M${x} ${y} q5 8 0 11 q-5 -3 0 -11z" fill="#7cc8ff" stroke="#fff" stroke-width="1"/>`;
+  let face;
+  switch (z) {
+    case -1: face = closedEyes + line("M47 70 q3 2 6 0", 2.5) +
+               `<text x="78" y="26" font-size="13" font-weight="700" fill="${ink}" opacity=".6">z</text>
+                <text x="87" y="16" font-size="9" font-weight="700" fill="${ink}" opacity=".45">z</text>`; break;
+    case 0: face = happyEyes + line("M44 68 q6 6 12 0"); break;
+    case 1: face = dotEyes + line("M44 68 q6 6 12 0"); break;
+    case 2: face = dotEyes + `<path d="M42 66 q8 12 16 0z" fill="#c94b6a"/>`; break;
+    case 3: face = brows(0) + dotEyes + line("M44 70 h12"); break;
+    case 4: face = brows(1) + squeezeEyes + `<ellipse cx="50" cy="71" rx="5" ry="5.5" fill="#c94b6a"/>` + sweat(84, 50); break;
+    default: face = brows(2) + squeezeEyes + `<path d="M41 67 q9 -4 18 0 q0 12 -9 12 q-9 0 -9 -12z" fill="#c94b6a"/>` +
+               sweat(86, 48) + sweat(10, 52) + line("M8 30 l6 4", 2.5) + line("M50 6 v7", 2.5) + line("M92 30 l-6 4", 2.5);
+  }
+  return `<svg viewBox="0 0 100 100">${back}<circle cx="50" cy="56" r="31" fill="${skin}"/>${front}${headband}${blush}${face}</svg>`;
 }
 
 function drawSpark(a) {
@@ -417,6 +486,7 @@ function addDemo() {
   for (let k = 0; k < n; k++) {
     const idx = demoCount++;
     const a = createAthlete("demo:" + idx, "デモ " + names[idx % names.length], null);
+    if (profiles[a.key].chara === undefined) { profiles[a.key].chara = idx % 2 ? "boy" : "girl"; saveProfiles(); renderName(a); }
     a.connected = true; a.connEl.textContent = "デモ";
     let hr = 70 + Math.random() * 30, target = hr, phase = Math.random() * 6;
     a.demoTimer = setInterval(() => {
