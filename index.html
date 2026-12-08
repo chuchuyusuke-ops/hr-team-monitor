@@ -37,15 +37,23 @@
   /* 画面いっぱいに全員を並べる（列数・行数は JS が人数と画面の形から決める） */
   #grid { flex: 1; min-height: 0; display: grid; gap: 10px; padding: 8px 12px;
           grid-template-columns: 1fr; grid-template-rows: 1fr; }
-  .tile { --accent: var(--z0); background: var(--b0); border-radius: 26px; position: relative; overflow: hidden;
+  .tile { --accent: var(--z0); --bgc: var(--b0); background: var(--bgc); border-radius: 26px; position: relative; overflow: hidden;
           border: 3px solid #fff; box-shadow: 0 6px 18px rgba(214, 140, 165, .18);
           transition: background .5s, opacity .3s; container-type: size; min-width: 0; min-height: 0; }
-  .tile.zone1 { --accent: var(--z1); background: var(--b1); }
-  .tile.zone2 { --accent: var(--z2); background: var(--b2); }
-  .tile.zone3 { --accent: var(--z3); background: var(--b3); }
-  .tile.zone4 { --accent: var(--z4); background: var(--b4); }
-  .tile.zone5 { --accent: var(--z5); background: var(--b5); animation: glow 1s ease-in-out infinite alternate; }
+  .tile.zone1 { --accent: var(--z1); --bgc: var(--b1); background: var(--bgc); }
+  .tile.zone2 { --accent: var(--z2); --bgc: var(--b2); background: var(--bgc); }
+  .tile.zone3 { --accent: var(--z3); --bgc: var(--b3); background: var(--bgc); }
+  .tile.zone4 { --accent: var(--z4); --bgc: var(--b4); background: var(--bgc); }
+  .tile.zone5 { --accent: var(--z5); --bgc: var(--b5); background: var(--bgc); animation: glow 1s ease-in-out infinite alternate; }
   @keyframes glow { to { background: #ffbfd0; } }
+  /* 顔写真の背景：写真の上にゾーンの色をうっすら重ねて数字を読みやすくする */
+  .tile .photo { display: none; position: absolute; inset: 0; background-size: cover; background-position: center 30%; }
+  .tile .photo::after { content: ""; position: absolute; inset: 0; background: var(--bgc); opacity: .62; transition: background .5s; }
+  .tile.has-photo .photo { display: block; }
+  .tile.has-photo .bpm, .tile.has-photo .name, .tile.has-photo .pct {
+    text-shadow: 0 0 4px #fff, 0 0 10px #fff, 0 0 16px rgba(255,255,255,.8); }
+  .tile.has-photo .avatar { background-size: cover; background-position: center; color: transparent;
+                            box-shadow: 0 0 0 2px var(--accent); }
   .tile .in { position: absolute; inset: 0; display: flex; flex-direction: column;
               padding: clamp(6px, 5cqmin, 16px) clamp(8px, 6cqmin, 18px); }
   .tile .top { display: flex; align-items: center; gap: 6px; }
@@ -97,6 +105,12 @@
   dialog label { display: block; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
   dialog input { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
                  background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
+  .photoRow { display: flex; align-items: center; gap: 10px; }
+  .photoRow img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; background: #f6f0f3;
+                  border: 3px solid #ffd3df; }
+  .photoRow label.btn { display: inline-block; margin: 0; padding: 8px 14px; border-radius: 999px; background: #fff0f4;
+                        color: #e2577f; font-weight: 700; font-size: 14px; cursor: pointer; }
+  .photoRow input { display: none; }
   dialog select { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
                   background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
   dialog input:focus { outline: none; border-color: #ff8fb1; }
@@ -141,6 +155,12 @@
     <label>名前</label><input id="fName">
     <label>最大心拍数（空欄なら 220 − 年齢）</label><input id="fMax" type="number" min="100" max="240">
     <label>年齢</label><input id="fAge" type="number" min="5" max="100">
+    <label>写真（タイルの背景になります・この端末の中だけに保存）</label>
+    <div class="photoRow">
+      <img id="fPhotoPrev" alt="">
+      <label class="btn">📷 撮る・選ぶ<input id="fPhoto" type="file" accept="image/*"></label>
+      <button type="button" id="fPhotoDel">消す</button>
+    </div>
     <label>キャラ（心拍に合わせて表情が変わります）</label>
     <select id="fChara"><option value="">なし（ハートだけ）</option><option value="girl">女子</option><option value="boy">男子</option></select>
     <div class="row"><button value="cancel">キャンセル</button><button value="ok" class="primary">保存</button></div>
@@ -215,6 +235,7 @@ function createAthlete(key, defaultName, device) {
   el.className = "tile off";
   el.innerHTML = `
     <button class="x" title="外す">✕</button>
+    <div class="photo"></div>
     <div class="in">
       <div class="top"><div class="avatar"></div><div class="name"></div><div class="conn">接続中…</div></div>
       <div class="mid">
@@ -239,10 +260,33 @@ function createAthlete(key, defaultName, device) {
   renderName(a);
   return a;
 }
+// 写真を正方形に切り抜いて小さくする（端末の保存容量を節約）
+function shrinkPhoto(file, size = 360) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2, sy = Math.max(0, (img.height - side) * 0.35);
+      c.getContext("2d").drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
 function renderName(a) {
   const name = profiles[a.key]?.name || "名無し";
   a.nameEl.textContent = name;
   a.el.querySelector(".avatar").textContent = [...name.replace(/^デモ\s*/, "")][0] || "？";
+  const photo = profiles[a.key]?.photo || "";
+  a.el.classList.toggle("has-photo", !!photo);
+  const bg = photo ? `url("${photo}")` : "";
+  a.el.querySelector(".photo").style.backgroundImage = bg;
+  a.el.querySelector(".avatar").style.backgroundImage = bg;
 }
 
 function removeAthlete(a) {
@@ -260,13 +304,24 @@ function editAthlete(a) {
   $("fMax").value = p.maxHr || "";
   $("fAge").value = p.age || "";
   $("fChara").value = p.chara || "";
+  let photo = p.photo || "";
+  const showPrev = () => { $("fPhotoPrev").src = photo || "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="; };
+  showPrev();
+  $("fPhoto").value = "";
+  $("fPhoto").onchange = async () => {
+    const f = $("fPhoto").files[0];
+    if (!f) return;
+    try { photo = await shrinkPhoto(f); showPrev(); } catch { alert("写真を読み込めませんでした"); }
+  };
+  $("fPhotoDel").onclick = () => { photo = ""; showPrev(); };
   const dlg = $("editDlg");
   dlg.onclose = () => {
     if (dlg.returnValue !== "ok") return;
     profiles[a.key] = { name: $("fName").value.trim() || p.name,
                         maxHr: $("fMax").value || "", age: $("fAge").value || "",
-                        chara: $("fChara").value };
-    saveProfiles(); renderName(a); updateTile(a);
+                        chara: $("fChara").value, photo };
+    try { saveProfiles(); } catch { alert("保存できる容量を超えました。ほかの選手の写真を消してから試してください。"); }
+    renderName(a); updateTile(a);
   };
   dlg.showModal();
 }
