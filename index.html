@@ -6,83 +6,103 @@
 <title>チーム心拍モニター</title>
 <style>
   :root {
-    --bg: #0f1115; --panel: #181b22; --text: #e8eaf0; --muted: #8b91a1; --line: #2a2f3a;
-    --z0: #5b6270; --z1: #4f8fd9; --z2: #3fb37f; --z3: #e3b23c; --z4: #e8743b; --z5: #e0434b;
+    --bg: #fff6f1; --panel: #ffffff; --text: #4a3b47; --muted: #a8979f; --line: #f1e2e6;
+    --font: "Hiragino Maru Gothic ProN", "Zen Maru Gothic", "M PLUS Rounded 1c", "Kosugi Maru",
+            ui-rounded, system-ui, sans-serif;
+    --num: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", system-ui, sans-serif;
+    /* ゾーンの色（濃い色＝ハートや凡例、薄い色＝タイルの背景） */
+    --z0: #c9bcc4; --z1: #5aa9ec; --z2: #34c08a; --z3: #e8b417; --z4: #f4874b; --z5: #ff5d8f;
+    --b0: #f6f0f3; --b1: #dff0ff; --b2: #dbf6e8; --b3: #fff3c6; --b4: #ffe3d1; --b5: #ffd3df;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body { margin: 0; background: var(--bg); color: var(--text); overflow: hidden;
-         display: flex; flex-direction: column; height: 100dvh;
-         font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+         display: flex; flex-direction: column; height: 100dvh; font-family: var(--font);
+         background-image: radial-gradient(#ffe1e8 1.2px, transparent 1.2px); background-size: 22px 22px; }
   header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: none;
-           padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top));
-           border-bottom: 1px solid var(--line); background: var(--bg); }
-  header h1 { font-size: 16px; margin: 0 8px 0 0; }
-  button { background: #262b36; color: var(--text); border: 1px solid #343a48; border-radius: 8px;
-           padding: 7px 12px; font-size: 14px; cursor: pointer; }
-  button:hover { background: #2f3542; }
-  button.primary { background: #3a6ee8; border-color: #3a6ee8; }
-  button.rec { background: #b3262f; border-color: #b3262f; }
+           padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; display: flex; align-items: center; gap: 6px; color: #e2577f; }
+  header h1 svg { width: 22px; height: 22px; animation: beat 1s ease-in-out infinite; }
+  button { background: #fff; color: var(--text); border: none; border-radius: 999px; font-family: var(--font);
+           padding: 8px 14px; font-size: 14px; cursor: pointer; font-weight: 600;
+           box-shadow: 0 2px 8px rgba(226, 87, 127, .15); }
+  button:hover { background: #fff0f4; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: linear-gradient(135deg, #ff8fb1, #ff6f9c); color: #fff; }
+  button.rec { background: #ff5d8f; color: #fff; }
   .spacer { flex: 1; }
   .status { color: var(--muted); font-size: 13px; }
-  #warn { display: none; flex: none; margin: 8px 10px 0; padding: 8px 12px; border-radius: 8px;
-          background: #3a2a12; color: #f3c98b; font-size: 13px; line-height: 1.5; }
+  #warn { display: none; flex: none; margin: 4px 12px 0; padding: 8px 14px; border-radius: 16px;
+          background: #fff4cf; color: #8a6a12; font-size: 13px; line-height: 1.5; }
   /* 画面いっぱいに全員を並べる（列数・行数は JS が人数と画面の形から決める） */
-  #grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 6px;
+  #grid { flex: 1; min-height: 0; display: grid; gap: 10px; padding: 8px 12px;
           grid-template-columns: 1fr; grid-template-rows: 1fr; }
-  .tile { background: var(--panel); border-radius: 10px; position: relative; overflow: hidden;
-          border-top: 5px solid var(--z0); transition: border-color .3s, background .3s;
-          container-type: size; min-width: 0; min-height: 0; }
+  .tile { --accent: var(--z0); background: var(--b0); border-radius: 26px; position: relative; overflow: hidden;
+          border: 3px solid #fff; box-shadow: 0 6px 18px rgba(214, 140, 165, .18);
+          transition: background .5s, opacity .3s; container-type: size; min-width: 0; min-height: 0; }
+  .tile.zone1 { --accent: var(--z1); background: var(--b1); }
+  .tile.zone2 { --accent: var(--z2); background: var(--b2); }
+  .tile.zone3 { --accent: var(--z3); background: var(--b3); }
+  .tile.zone4 { --accent: var(--z4); background: var(--b4); }
+  .tile.zone5 { --accent: var(--z5); background: var(--b5); animation: glow 1s ease-in-out infinite alternate; }
+  @keyframes glow { to { background: #ffbfd0; } }
   .tile .in { position: absolute; inset: 0; display: flex; flex-direction: column;
-              padding: clamp(4px, 4cqmin, 12px) clamp(6px, 5cqmin, 14px); }
-  .tile .top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
-  .tile .name { font-weight: 700; font-size: clamp(12px, min(11cqh, 9cqw), 28px); cursor: pointer;
+              padding: clamp(6px, 5cqmin, 16px) clamp(8px, 6cqmin, 18px); }
+  .tile .top { display: flex; align-items: center; gap: 6px; }
+  .tile .avatar { flex: none; width: clamp(18px, min(15cqh, 11cqw), 40px); aspect-ratio: 1; border-radius: 50%;
+                  background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700;
+                  font-size: clamp(10px, min(8cqh, 6cqw), 22px); transition: background .5s; }
+  .tile .name { flex: 1; font-weight: 700; font-size: clamp(12px, min(11cqh, 8cqw), 28px); cursor: pointer;
                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile .conn { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
   .tile .mid { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .tile .bpm { font-size: min(46cqh, 25cqw); font-weight: 800; line-height: .95;
+  .tile .bpm { font-family: var(--num); font-size: min(46cqh, 25cqw); font-weight: 800; line-height: .95;
                font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-  .tile .bpm small { font-size: .22em; color: var(--muted); font-weight: 500; margin-left: 2px; letter-spacing: 0; }
-  .tile .side { text-align: right; display: flex; flex-direction: column; align-items: flex-end; }
-  .tile .pct { font-size: min(18cqh, 9cqw); font-weight: 700; color: var(--text); line-height: 1; }
-  .tile .extra { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); margin-top: 2px; white-space: nowrap; }
-  .tile canvas { width: 100%; height: 18cqh; display: block; flex: none; }
+  .tile .bpm small { font-size: .22em; color: var(--muted); font-weight: 600; margin-left: 3px; letter-spacing: 0; }
+  .tile .side { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+  .tile .heart { width: min(20cqh, 12cqw); height: min(20cqh, 12cqw); color: var(--accent); transition: color .5s;
+                 animation: beat var(--beat, 1s) ease-in-out infinite; }
+  .tile.off .heart { animation: none; color: var(--z0); }
+  @keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.22); } 30% { transform: scale(.95); } 45% { transform: scale(1.1); } }
+  .tile .pct { font-family: var(--num); font-size: min(15cqh, 8cqw); font-weight: 800; color: var(--accent);
+               line-height: 1; filter: brightness(.85); }
+  .tile .extra { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
+  .tile canvas { width: 100%; height: 16cqh; display: block; flex: none; }
   @container (max-height: 150px) { .tile canvas { display: none; } }
   @container (max-height: 110px) { .tile .extra { display: none; } }
-  .tile .x { position: absolute; bottom: 4px; right: 6px; background: none; border: none;
-             color: var(--muted); padding: 2px 6px; font-size: 14px; display: none; z-index: 1; }
+  .tile .x { position: absolute; bottom: 6px; right: 10px; background: #fff; box-shadow: none;
+             color: var(--muted); padding: 2px 8px; font-size: 12px; display: none; z-index: 1; }
   .tile:hover .x { display: block; }
-  .tile.off { opacity: .5; }
-  /* ゾーンごとの背景色（文字が読める濃さに抑えた色） */
-  .tile.zone1 { background: #1c3352; }
-  .tile.zone2 { background: #17432f; }
-  .tile.zone3 { background: #574413; }
-  .tile.zone4 { background: #5e2c14; }
-  .tile.zone5 { background: #6b1a20; animation: pulse 1s ease-in-out infinite alternate; }
-  @keyframes pulse { to { background: #8a1f27; } }
-  .legend { display: flex; flex: none; gap: 10px; padding: 4px 10px; padding-bottom: max(4px, env(safe-area-inset-bottom));
+  .tile.off { opacity: .55; }
+  .legend { display: flex; flex: none; gap: 12px; padding: 4px 14px; padding-bottom: max(6px, env(safe-area-inset-bottom));
             font-size: 11px; color: var(--muted); flex-wrap: wrap; }
-  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px;
-                         border-radius: 2px; margin-right: 4px; background: var(--c); }
-  .empty { grid-column: 1/-1; align-self: center; text-align: center; color: var(--muted); line-height: 1.9; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                         border-radius: 50%; margin-right: 4px; background: var(--c); vertical-align: -1px; }
+  .empty { grid-column: 1/-1; align-self: center; text-align: center; color: var(--muted); line-height: 2; font-size: 15px; }
+  .empty .big { font-size: 56px; display: block; animation: beat 1.2s ease-in-out infinite; }
+  dialog { background: #fff; color: var(--text); border: none; border-radius: 24px; padding: 22px;
+           box-shadow: 0 12px 40px rgba(214, 140, 165, .35); font-family: var(--font); }
+  dialog::backdrop { background: rgba(255, 214, 226, .55); }
+  dialog label { display: block; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+  dialog input { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
+                 background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
+  dialog input:focus { outline: none; border-color: #ff8fb1; }
+  dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 7px 8px; border-bottom: 2px dotted var(--line); text-align: right; }
+  th { color: var(--muted); font-weight: 600; }
+  th:first-child, td:first-child { text-align: left; }
   @media (max-width: 600px) {
     header h1 { display: none; }
-    button { padding: 6px 9px; font-size: 13px; }
+    button { padding: 7px 11px; font-size: 13px; }
     .legend .hint { display: none; }
+    #grid { gap: 8px; padding: 6px 8px; }
   }
-  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; }
-  dialog label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
-  dialog input { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--line);
-                 background: #0f1115; color: var(--text); font-size: 15px; }
-  dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; }
-  th:first-child, td:first-child { text-align: left; }
 </style>
 </head>
 <body>
 <header>
-  <h1>❤ チーム心拍モニター</h1>
+  <h1><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.2 4.5 6.2 4.5c2.3 0 3.8 1.3 5.8 3.4 2-2.1 3.5-3.4 5.8-3.4 4 0 5.8 4.1 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg>チーム心拍モニター</h1>
   <button class="primary" id="addBtn">＋ 心拍計を追加</button>
   <button id="recBtn">● 記録開始</button>
   <button id="csvBtn" disabled>CSV保存</button>
@@ -181,10 +201,10 @@ function createAthlete(key, defaultName, device) {
   el.innerHTML = `
     <button class="x" title="外す">✕</button>
     <div class="in">
-      <div class="top"><div class="name"></div><div class="conn">接続中…</div></div>
+      <div class="top"><div class="avatar"></div><div class="name"></div><div class="conn">接続中…</div></div>
       <div class="mid">
         <div class="bpm">--<small>bpm</small></div>
-        <div class="side"><span class="pct">--%</span><span class="extra"></span></div>
+        <div class="side"><span class="heart"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.2 4.5 6.2 4.5c2.3 0 3.8 1.3 5.8 3.4 2-2.1 3.5-3.4 5.8-3.4 4 0 5.8 4.1 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg></span><span class="pct">--%</span><span class="extra"></span></div>
       </div>
       <canvas></canvas>
     </div>`;
@@ -203,7 +223,11 @@ function createAthlete(key, defaultName, device) {
   renderName(a);
   return a;
 }
-function renderName(a) { a.nameEl.textContent = profiles[a.key]?.name || "名無し"; }
+function renderName(a) {
+  const name = profiles[a.key]?.name || "名無し";
+  a.nameEl.textContent = name;
+  a.el.querySelector(".avatar").textContent = [...name.replace(/^デモ\s*/, "")][0] || "？";
+}
 
 function removeAthlete(a) {
   a.removed = true;
@@ -240,7 +264,7 @@ function updateTile(a) {
   const stale = Date.now() - a.last > 5000;
   const bpm = stale ? 0 : a.bpm;
   const z = zoneOf(bpm, max);
-  a.el.style.borderTopColor = `var(--z${z})`;
+  if (bpm) a.el.style.setProperty("--beat", (60 / bpm).toFixed(2) + "s");
   for (let i = 1; i <= 5; i++) a.el.classList.toggle("zone" + i, z === i);
   a.el.classList.toggle("off", !a.connected || stale);
   a.bpmEl.firstChild.textContent = bpm || "--";
@@ -264,7 +288,7 @@ function drawSpark(a) {
   const vals = hist.filter(Boolean);
   if (!vals.length) return;
   const lo = Math.min(...vals) - 5, hi = Math.max(...vals) + 5;
-  ctx.strokeStyle = "#cfd5e2"; ctx.lineWidth = 1.5; ctx.beginPath();
+  ctx.strokeStyle = "rgba(74, 59, 71, .35)"; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.beginPath();
   let started = false;
   hist.forEach((v, i) => {
     const x = (i / (HISTORY_SEC - 1)) * w;
@@ -300,7 +324,7 @@ function renderEmpty() {
   if (athletes.size === 0 && !e) {
     e = document.createElement("div");
     e.className = "empty";
-    e.innerHTML = "心拍計を胸に着けて（電極を少し湿らせると早く反応します）<br>「＋ 心拍計を追加」から1台ずつ選んでください。<br>機材がなくても「デモ」で動きを試せます。";
+    e.innerHTML = "<span class=\"big\">💗</span>心拍計を着けて電源を入れてね（胸ベルトは電極を少し湿らせると早く反応します）<br>「＋ 心拍計を追加」から1台ずつ選んでください。<br>機材がなくても「デモ」で動きを試せます。";
     grid.appendChild(e);
   } else if (athletes.size > 0 && e) e.remove();
   layoutGrid();
