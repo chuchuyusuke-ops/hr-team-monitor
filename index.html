@@ -173,6 +173,7 @@
   .zlist { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 6px; font-size: 11px; text-align: center; }
   .zlist div b { display: block; font-family: var(--num); font-size: 17px; font-weight: 800; line-height: 1.2; }
   .zlist .zt { display: block; color: var(--muted); font-size: 10px; }
+  .zlist div { font-size: 11px; font-weight: 700; white-space: nowrap; }
   .legend2 { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; margin-top: 6px; }
   .legend2 span::before { content: ""; display: inline-block; width: 14px; height: 4px; border-radius: 2px;
                           background: var(--c); margin-right: 4px; vertical-align: 3px; }
@@ -211,11 +212,11 @@
 <div id="toast"></div>
 <div id="grid"></div>
 <div class="legend">
-  <span style="--c:var(--z1)">Z1 50–60%</span>
-  <span style="--c:var(--z2)">Z2 60–70%</span>
-  <span style="--c:var(--z3)">Z3 70–80%</span>
-  <span style="--c:var(--z4)">Z4 80–90%</span>
-  <span style="--c:var(--z5)">Z5 90%以上</span>
+  <span style="--c:var(--z1)">かるい 50–60%</span>
+  <span style="--c:var(--z2)">らく 60–70%</span>
+  <span style="--c:var(--z3)">ややきつい 70–80%</span>
+  <span style="--c:var(--z4)">きつい 80–90%</span>
+  <span style="--c:var(--z5)">全力 90%以上</span>
   <span class="hint">🟢測定中 🟡信号なし（ずれ・離れすぎ） 🔴切断（自動で再接続します）</span>
   <span class="hint">（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
 </div>
@@ -713,6 +714,7 @@ function addDemo() {
 
 // ---- 記録（1秒ごと）＋端末内への保存（IndexedDB） ----
 const ZC = ["#c9bcc4", "#5aa9ec", "#34c08a", "#e8b417", "#f4874b", "#ff5d8f"];
+const ZN = ["安静", "かるい", "らく", "ややきつい", "きつい", "全力"];
 const ZB = ["#f6f0f3", "#dff0ff", "#dbf6e8", "#fff3c6", "#ffe3d1", "#ffd3df"];
 const LINE = ["#ff6f9c", "#5aa9ec", "#34c08a", "#e8a317", "#9b6cf0", "#f4874b", "#3bb6c4", "#8a5a44"];
 
@@ -895,12 +897,12 @@ function openSession(s) {
       <div class="stats">
         <div class="stat"><b>${st.avg}</b><span>平均 bpm</span></div>
         <div class="stat"><b style="color:${ZC[st.peakZone]}">${st.max}</b><span>最大 bpm</span></div>
-        <div class="stat"><b>${Math.round(st.zones.slice(3).reduce((x, y) => x + y, 0) / 60)}<small style="font-size:12px">分</small></b><span>Z3以上の時間</span></div>
+        <div class="stat"><b>${Math.round(st.zones.slice(3).reduce((x, y) => x + y, 0) / 60)}<small style="font-size:12px">分</small></b><span>ややきつい以上</span></div>
       </div>
       <div class="chartWrap"><canvas data-key="${escH(k)}"></canvas><div class="readout"></div></div>
       <div class="zbar">${st.zones.map((z, zi) => z ? `<div style="width:${z / total * 100}%;background:${ZC[zi]}"></div>` : "").join("")}</div>
       <div class="zlist">${[1, 2, 3, 4, 5].map((zi) => `<div style="color:${ZC[zi]}"><b>${Math.round(st.zones[zi] / total * 100)}%</b>` +
-        `<span class="zt">${fmtDur(st.zones[zi])}</span>Z${zi}</div>`).join("")}</div>
+        `<span class="zt">${fmtDur(st.zones[zi])}</span>${ZN[zi]}</div>`).join("")}</div>
     </div>`;
   });
   html += `</div>`;
