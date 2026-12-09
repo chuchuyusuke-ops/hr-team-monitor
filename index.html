@@ -134,6 +134,59 @@
   th, td { padding: 7px 8px; border-bottom: 2px dotted var(--line); text-align: right; }
   th { color: var(--muted); font-weight: 600; }
   th:first-child, td:first-child { text-align: left; }
+  /* ---- きろく画面 ---- */
+  #review { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column;
+            background-image: radial-gradient(#ffe1e8 1.2px, transparent 1.2px); background-size: 22px 22px; }
+  #review[hidden] { display: none; }
+  .rvHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); flex: none; }
+  .rvTitle { font-weight: 800; font-size: 16px; color: #e2577f; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .rvHead button { white-space: nowrap; flex: none; }
+  .rvBody { flex: 1; overflow-y: auto; padding: 4px 12px 30px; -webkit-overflow-scrolling: touch; }
+  .card { background: #fff; border-radius: 22px; padding: 14px 16px; margin-bottom: 12px;
+          box-shadow: 0 6px 18px rgba(214, 140, 165, .16); }
+  .sess { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+  .sess:active { transform: scale(.99); }
+  .sess .date { font-weight: 800; font-size: 16px; }
+  .sess .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .sess .go { margin-left: auto; color: #ff8fb1; font-size: 22px; font-weight: 800; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .chip { background: #fff0f4; color: #e2577f; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 700; }
+  .rvEmpty { text-align: center; color: var(--muted); padding: 60px 10px; line-height: 2; }
+  .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+  .people .card { margin: 0; }
+  .pHead { display: flex; align-items: center; gap: 10px; }
+  .pAva { width: 42px; height: 42px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff;
+          font-weight: 800; font-size: 18px; background-size: cover; background-position: center; }
+  .pName { font-weight: 800; font-size: 17px; flex: 1; }
+  .pChara { width: 58px; height: 58px; flex: none; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; }
+  .stat { background: #fff7f9; border-radius: 14px; padding: 6px 8px; text-align: center; }
+  .stat b { display: block; font-family: var(--num); font-size: 22px; font-weight: 800; line-height: 1.1; }
+  .stat span { font-size: 11px; color: var(--muted); }
+  .chartWrap { position: relative; }
+  .chartWrap canvas { width: 100%; height: 170px; display: block; touch-action: pan-y; }
+  .team canvas { height: 220px; }
+  .readout { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); background: #4a3b47; color: #fff;
+             font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; pointer-events: none; display: none;
+             max-width: 96%; text-align: center; }
+  .zbar { display: flex; height: 14px; border-radius: 999px; overflow: hidden; margin-top: 10px; background: #f6f0f3; }
+  .zlist { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 6px; font-size: 11px; text-align: center; }
+  .zlist div b { display: block; font-size: 13px; }
+  .legend2 { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; margin-top: 6px; }
+  .legend2 span::before { content: ""; display: inline-block; width: 14px; height: 4px; border-radius: 2px;
+                          background: var(--c); margin-right: 4px; vertical-align: 3px; }
+  .secTitle { font-weight: 800; margin: 6px 4px 8px; color: #e2577f; }
+  /* ---- ポケットモード ---- */
+  #pocket { position: fixed; inset: 0; z-index: 30; background: #000; color: #444; touch-action: none;
+            user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; display: grid; place-items: center; }
+  #pocket[hidden] { display: none; }
+  .pkInner { text-align: center; line-height: 1.8; }
+  .pkMoon { font-size: 40px; opacity: .35; }
+  .pkTime { font-family: var(--num); font-size: 44px; font-weight: 800; color: #555; }
+  .pkInfo { font-size: 15px; color: #555; }
+  .pkHint { margin-top: 18px; font-size: 13px; color: #3a3a3a; display: flex; align-items: center; gap: 8px; justify-content: center; }
+  .pkRing { width: 22px; height: 22px; border-radius: 50%; display: inline-block;
+            background: conic-gradient(#ff8fb1 calc(var(--p, 0) * 1turn), #2a2a2a 0); }
   @media (max-width: 600px) {
     header h1 { display: none; }
     button { padding: 7px 11px; font-size: 13px; }
@@ -147,8 +200,8 @@
   <h1><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.6 2.2 4.5 6.2 4.5c2.3 0 3.8 1.3 5.8 3.4 2-2.1 3.5-3.4 5.8-3.4 4 0 5.8 4.1 4.2 7.2C19.5 16.4 12 21 12 21z"/></svg>チーム心拍モニター</h1>
   <button class="primary" id="addBtn">＋ 心拍計を追加</button>
   <button id="recBtn">● 記録開始</button>
-  <button id="csvBtn" disabled>CSV保存</button>
-  <button id="sumBtn" disabled>集計</button>
+  <button id="pocketBtn">🌙 ポケット</button>
+  <button id="historyBtn">📖 きろく</button>
   <button id="demoBtn">デモ</button>
   <div class="spacer"></div>
   <span class="status" id="status"></span>
@@ -184,13 +237,26 @@
   </form>
 </dialog>
 
-<dialog id="sumDlg">
-  <div style="font-weight:600;margin-bottom:8px">記録の集計</div>
-  <div id="sumBody"></div>
-  <div class="row" style="display:flex;justify-content:flex-end;margin-top:12px">
-    <button onclick="sumDlg.close()">閉じる</button>
+<!-- 記録を見返す画面 -->
+<div id="review" hidden>
+  <div class="rvHead">
+    <button id="rvBack">← もどる</button>
+    <div class="rvTitle" id="rvTitle">きろく</div>
+    <button id="rvCsv" hidden>CSV</button>
+    <button id="rvDel" hidden>🗑</button>
   </div>
-</dialog>
+  <div class="rvBody" id="rvBody"></div>
+</div>
+
+<!-- ポケットモード：真っ暗＋タッチ無効。長押しで解除 -->
+<div id="pocket" hidden>
+  <div class="pkInner">
+    <div class="pkMoon">🌙</div>
+    <div class="pkTime" id="pkTime">00:00</div>
+    <div class="pkInfo" id="pkInfo"></div>
+    <div class="pkHint"><span class="pkRing" id="pkRing"></span>2秒ながおしで解除</div>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -644,7 +710,38 @@ function addDemo() {
   setStatus(`${athletes.size}台`);
 }
 
-// ---- recording ----
+// ---- 記録（1秒ごと）＋端末内への保存（IndexedDB） ----
+const ZC = ["#c9bcc4", "#5aa9ec", "#34c08a", "#e8b417", "#f4874b", "#ff5d8f"];
+const ZB = ["#f6f0f3", "#dff0ff", "#dbf6e8", "#fff3c6", "#ffe3d1", "#ffd3df"];
+const LINE = ["#ff6f9c", "#5aa9ec", "#34c08a", "#e8a317", "#9b6cf0", "#f4874b", "#3bb6c4", "#8a5a44"];
+
+const db = (() => {
+  let p;
+  const open = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open("hrTeamMonitor", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("sessions", { keyPath: "id" });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, fn) => {
+    const d = await open();
+    return new Promise((res, rej) => {
+      const t = d.transaction("sessions", mode), st = t.objectStore("sessions");
+      const out = fn(st);
+      t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    put: (s) => tx("readwrite", (st) => st.put(s)),
+    del: (id) => tx("readwrite", (st) => st.delete(id)),
+    all: () => tx("readonly", (st) => st.getAll()),
+  };
+})();
+
+function snapshotPerson(key) {
+  const p = profiles[key] || {};
+  return { name: p.name || "名無し", maxHr: maxHrOf({ key }), chara: p.chara || "" };
+}
+
 function tick() {
   const now = Date.now();
   keepAwake();
@@ -656,75 +753,255 @@ function tick() {
     const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
     a.history.push(live);
     if (a.history.length > HISTORY_SEC) a.history.shift();
-    updateTile(a); drawSpark(a);
+    if (!pocketOn) { updateTile(a); drawSpark(a); }
   }
   if (recording) {
-    const values = {};
+    const r = recording;
+    r.t.push(Math.round((now - r.start) / 1000));
     for (const a of athletes.values()) {
-      recording.keys.add(a.key);
-      values[a.key] = a.connected && now - a.last <= 5000 ? a.bpm : "";
+      if (!r.hr[a.key]) { r.hr[a.key] = new Array(r.t.length - 1).fill(null); r.people[a.key] = snapshotPerson(a.key); }
+      r.hr[a.key].push(a.connected && now - a.last <= 5000 ? a.bpm : null);
     }
-    recording.rows.push({ t: now, values });
-    const s = Math.floor((now - recording.start) / 1000);
-    $("recBtn").textContent = `■ 記録停止 ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    for (const k in r.hr) if (r.hr[k].length < r.t.length) r.hr[k].push(null);  // 外された選手
+    r.end = now;
+    const sec = Math.floor((now - r.start) / 1000);
+    const mmss = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    $("recBtn").textContent = `■ 記録停止 ${mmss}`;
+    if (pocketOn) {
+      $("pkTime").textContent = mmss;
+      const live = [...athletes.values()].filter((a) => a.connected && now - a.last <= 5000).length;
+      $("pkInfo").textContent = `記録中 ・ 測定中 ${live} / ${athletes.size}人`;
+    }
+    if (r.t.length % 10 === 0) db.put(r).catch(() => {});   // 10秒ごとに保存（途中で落ちても残る）
   }
 }
 
 async function toggleRec() {
   const btn = $("recBtn");
   if (!recording) {
-    recording = { start: Date.now(), rows: [], keys: new Set() };
+    recording = { id: Date.now(), start: Date.now(), end: Date.now(), t: [], hr: {}, people: {} };
     btn.classList.add("rec");
-    $("csvBtn").disabled = true; $("sumBtn").disabled = true;
     keepAwake();
   } else {
-    recording.end = Date.now();
-    lastSession = recording; recording = null;
+    const r = recording; recording = null;
     btn.classList.remove("rec"); btn.textContent = "● 記録開始";
-    $("csvBtn").disabled = false; $("sumBtn").disabled = false;
+    if (r.t.length < 3) { db.del(r.id).catch(() => {}); toast("記録が短すぎたので保存しませんでした"); return; }
+    try { await db.put(r); toast("記録を保存しました 📖「きろく」から見られます"); }
+    catch { toast("保存に失敗しました。CSVで保存してください"); }
   }
 }
-let lastSession = null;
 
 function nameOf(key) { return profiles[key]?.name || key; }
+const escH = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pad2 = (n) => String(n).padStart(2, "0");
+function fmtDur(sec) {
+  sec = Math.round(sec);
+  if (sec >= 3600) return `${Math.floor(sec / 3600)}時間${Math.floor(sec % 3600 / 60)}分`;
+  if (sec >= 60) return `${Math.floor(sec / 60)}分${sec % 60 ? (sec % 60) + "秒" : ""}`;
+  return `${sec}秒`;
+}
+function fmtDate(ms) {
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}月${d.getDate()}日(${"日月火水木金土"[d.getDay()]}) ${d.getHours()}:${pad2(d.getMinutes())}`;
+}
 
-function exportCsv() {
-  const s = lastSession; if (!s) return;
-  const keys = [...s.keys];
+function exportCsv(s) {
+  const keys = Object.keys(s.hr);
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const lines = [["時刻", "経過秒", ...keys.map(nameOf)].map(esc).join(",")];
-  for (const r of s.rows) {
-    const d = new Date(r.t);
-    lines.push([d.toLocaleTimeString("ja-JP"), Math.round((r.t - s.start) / 1000),
-                ...keys.map((k) => r.values[k] ?? "")].join(","));
-  }
+  const lines = [["時刻", "経過秒", ...keys.map((k) => s.people[k]?.name || k)].map(esc).join(",")];
+  s.t.forEach((off, i) => {
+    const d = new Date(s.start + off * 1000);
+    lines.push([`${d.getHours()}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`, off, ...keys.map((k) => s.hr[k][i] ?? "")].join(","));
+  });
   const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv" });
   const a = document.createElement("a");
   const d = new Date(s.start);
   a.href = URL.createObjectURL(blob);
-  a.download = `heartrate_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}${String(d.getMinutes()).padStart(2,"0")}.csv`;
+  a.download = `heartrate_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function showSummary() {
-  const s = lastSession; if (!s) return;
-  let html = "<table><tr><th>名前</th><th>平均</th><th>最大</th><th>Z1</th><th>Z2</th><th>Z3</th><th>Z4</th><th>Z5</th></tr>";
-  const fmt = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-  for (const k of s.keys) {
-    const vals = s.rows.map((r) => r.values[k]).filter((v) => v);
-    if (!vals.length) continue;
-    const max = maxHrOf({ key: k });
-    const zones = [0, 0, 0, 0, 0, 0];
-    vals.forEach((v) => zones[zoneOf(v, max)]++);
-    const avg = Math.round(vals.reduce((x, y) => x + y, 0) / vals.length);
-    html += `<tr><td>${nameOf(k).replace(/</g, "&lt;")}</td><td>${avg}</td><td>${Math.max(...vals)}</td>` +
-            zones.slice(1).map((z) => `<td>${fmt(z)}</td>`).join("") + "</tr>";
+// ---- きろく画面 ----
+async function openHistory() {
+  $("review").hidden = false;
+  $("rvTitle").textContent = "📖 きろく";
+  $("rvCsv").hidden = $("rvDel").hidden = true;
+  $("rvBack").onclick = () => { $("review").hidden = true; };
+  const body = $("rvBody");
+  let list = [];
+  try { list = (await db.all()).sort((x, y) => y.start - x.start); } catch {}
+  if (recording) list = list.filter((s) => s.id !== recording.id);
+  if (!list.length) {
+    body.innerHTML = `<div class="rvEmpty"><span style="font-size:48px">📖</span><br>まだ記録がありません。<br>「● 記録開始」か「🌙 ポケット」で記録すると、ここに残ります。</div>`;
+    return;
   }
-  html += "</table>";
-  $("sumBody").innerHTML = html;
-  $("sumDlg").showModal();
+  body.innerHTML = list.map((s) => {
+    const names = Object.values(s.people).map((p) => `<span class="chip">${escH(p.name)}</span>`).join("");
+    return `<div class="card sess" data-id="${s.id}">
+      <div><div class="date">${fmtDate(s.start)}</div>
+      <div class="sub">${fmtDur((s.end - s.start) / 1000)} ・ ${Object.keys(s.hr).length}人</div>
+      <div class="chips">${names}</div></div><div class="go">›</div></div>`;
+  }).join("");
+  body.querySelectorAll(".sess").forEach((el) => {
+    el.onclick = () => openSession(list.find((s) => s.id === +el.dataset.id));
+  });
 }
+
+function personStats(s, k) {
+  const arr = s.hr[k], maxHr = s.people[k]?.maxHr || 190;
+  const zones = [0, 0, 0, 0, 0, 0];
+  let sum = 0, n = 0, max = 0, min = 999;
+  // 1サンプルの長さ（秒）＝次の時刻までの差（バックグラウンドで止まった分は数えない）
+  arr.forEach((v, i) => {
+    if (!v) return;
+    const dt = Math.min(2, (s.t[i + 1] ?? s.t[i] + 1) - s.t[i]) || 1;
+    zones[zoneOf(v, maxHr)] += dt; sum += v; n++; max = Math.max(max, v); min = Math.min(min, v);
+  });
+  return { avg: n ? Math.round(sum / n) : 0, max, min: n ? min : 0, n, zones, maxHr,
+           peakZone: zoneOf(max, maxHr) };
+}
+
+function openSession(s) {
+  $("rvTitle").textContent = fmtDate(s.start);
+  $("rvBack").onclick = openHistory;
+  $("rvCsv").hidden = $("rvDel").hidden = false;
+  $("rvCsv").onclick = () => exportCsv(s);
+  $("rvDel").onclick = async () => {
+    if (!confirm("この記録を削除しますか？")) return;
+    await db.del(s.id).catch(() => {}); openHistory();
+  };
+  const keys = Object.keys(s.hr).filter((k) => s.hr[k].some((v) => v));
+  const dur = (s.end - s.start) / 1000;
+  let html = `<div class="card"><div class="sub" style="color:var(--muted);font-size:13px">
+      ${fmtDate(s.start)} 〜 ${new Date(s.end).getHours()}:${pad2(new Date(s.end).getMinutes())}（${fmtDur(dur)}）</div>`;
+  if (keys.length > 1) {
+    html += `<div class="secTitle" style="margin-left:0">みんなの心拍</div>
+      <div class="chartWrap team"><canvas data-team="1"></canvas><div class="readout"></div></div>
+      <div class="legend2">${keys.map((k, i) => `<span style="--c:${LINE[i % LINE.length]}">${escH(s.people[k].name)}</span>`).join("")}</div>`;
+  }
+  html += `</div><div class="people">`;
+  keys.forEach((k, i) => {
+    const p = s.people[k], st = personStats(s, k);
+    const photo = profiles[k]?.photo;
+    const ava = photo ? `style="background-image:url('${photo}')"` : `style="background:${LINE[i % LINE.length]}"`;
+    const face = p.chara ? charaSVG(p.chara, "z" + st.peakZone) : "";
+    const total = st.zones.slice(1).reduce((x, y) => x + y, 0) + st.zones[0];
+    html += `<div class="card">
+      <div class="pHead"><div class="pAva" ${ava}>${photo ? "" : escH([...p.name.replace(/^デモ\s*/, "")][0] || "")}</div>
+        <div class="pName">${escH(p.name)}<div style="font-size:12px;color:var(--muted);font-weight:600">最大心拍 ${p.maxHr} で計算</div></div>
+        <div class="pChara">${face}</div></div>
+      <div class="stats">
+        <div class="stat"><b>${st.avg}</b><span>平均 bpm</span></div>
+        <div class="stat"><b style="color:${ZC[st.peakZone]}">${st.max}</b><span>最大 bpm</span></div>
+        <div class="stat"><b>${Math.round(st.zones.slice(3).reduce((x, y) => x + y, 0) / 60)}<small style="font-size:12px">分</small></b><span>Z3以上の時間</span></div>
+      </div>
+      <div class="chartWrap"><canvas data-key="${escH(k)}"></canvas><div class="readout"></div></div>
+      <div class="zbar">${st.zones.map((z, zi) => z ? `<div style="width:${z / total * 100}%;background:${ZC[zi]}"></div>` : "").join("")}</div>
+      <div class="zlist">${[1, 2, 3, 4, 5].map((zi) => `<div style="color:${ZC[zi]}"><b>${fmtDur(st.zones[zi])}</b>Z${zi}</div>`).join("")}</div>
+    </div>`;
+  });
+  html += `</div>`;
+  if (!keys.length) html = `<div class="rvEmpty">この記録には心拍データがありません。</div>`;
+  $("rvBody").innerHTML = html;
+  $("rvBody").scrollTop = 0;
+  $("rvBody").querySelectorAll("canvas").forEach((c) => {
+    const opts = c.dataset.team ? { team: keys } : { key: c.dataset.key };
+    drawChart(c, s, opts);
+    const ro = c.parentElement.querySelector(".readout");
+    const move = (e) => {
+      const r = c.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left - 34) / (r.width - 44)));
+      const idx = Math.round(x * (s.t.length - 1));
+      drawChart(c, s, opts, idx);
+      const d = new Date(s.start + s.t[idx] * 1000);
+      const ks = opts.team || [opts.key];
+      ro.textContent = `${d.getHours()}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}  ` +
+        ks.map((k) => (opts.team ? s.people[k].name + " " : "") + (s.hr[k][idx] ?? "--")).join(" / ") + (opts.team ? "" : " bpm");
+      ro.style.display = "block";
+    };
+    c.onpointermove = c.onpointerdown = move;
+    c.onpointerleave = () => { ro.style.display = "none"; drawChart(c, s, opts); };
+  });
+}
+
+function drawChart(c, s, opts, cursor = -1) {
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const ctx = c.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const L = 34, R = 10, T = 8, B = 20, pw = W - L - R, ph = H - T - B;
+  const keys = opts.team || [opts.key];
+  const vals = keys.flatMap((k) => s.hr[k].filter(Boolean));
+  if (!vals.length) return;
+  let lo = Math.floor((Math.min(...vals) - 8) / 10) * 10, hi = Math.ceil((Math.max(...vals) + 8) / 10) * 10;
+  const tEnd = s.t[s.t.length - 1] || 1;
+  const X = (i) => L + (s.t[i] / tEnd) * pw, Y = (v) => T + (1 - (v - lo) / (hi - lo)) * ph;
+  // 個人グラフ：背景にゾーンの帯
+  if (!opts.team) {
+    const m = s.people[opts.key]?.maxHr || 190, edges = [0, .5, .6, .7, .8, .9, 9].map((f) => f * m);
+    for (let z = 0; z < 6; z++) {
+      const a = Math.max(lo, edges[z]), b = Math.min(hi, edges[z + 1]);
+      if (b <= a) continue;
+      ctx.fillStyle = ZB[z]; ctx.fillRect(L, Y(b), pw, Y(a) - Y(b));
+    }
+  }
+  // 目盛り
+  ctx.font = "10px system-ui"; ctx.fillStyle = "#a8979f"; ctx.strokeStyle = "rgba(168,151,159,.25)"; ctx.lineWidth = 1;
+  const step = hi - lo > 80 ? 40 : 20;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(L + pw, Y(v)); ctx.stroke(); ctx.fillText(v, 4, Y(v) + 3);
+  }
+  const mins = tEnd / 60, mstep = mins > 60 ? 15 : mins > 20 ? 5 : mins > 6 ? 2 : 1;
+  for (let m = 0; m <= mins; m += mstep) ctx.fillText(`${m}分`, L + (m * 60 / tEnd) * pw - 6, H - 5);
+  // 線
+  keys.forEach((k, ki) => {
+    // 長い記録は5秒の移動平均でなめらかに表示（CSVと集計は元の値のまま）
+    const raw = s.hr[k], w = raw.length > 300 ? 2 : 0;
+    const arr = w ? raw.map((v, i) => {
+      if (!v) return v;
+      let sum = 0, n = 0;
+      for (let j = i - w; j <= i + w; j++) if (raw[j]) { sum += raw[j]; n++; }
+      return sum / n;
+    }) : raw;
+    ctx.strokeStyle = opts.team ? LINE[ki % LINE.length] : "#4a3b47";
+    ctx.lineWidth = opts.team ? 2 : 2.2; ctx.lineJoin = "round"; ctx.beginPath();
+    let on = false;
+    arr.forEach((v, i) => {
+      const gap = i > 0 && s.t[i] - s.t[i - 1] > 3;
+      if (!v || gap) { if (!v) { on = false; return; } on = false; }
+      on ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); on = true;
+    });
+    ctx.stroke();
+  });
+  if (cursor >= 0) {
+    ctx.strokeStyle = "#ff6f9c"; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.moveTo(X(cursor), T); ctx.lineTo(X(cursor), T + ph); ctx.stroke();
+  }
+}
+
+// ---- ポケットモード ----
+let pocketOn = false;
+function enterPocket() {
+  if (!athletes.size) { toast("先に心拍計をつないでください"); return; }
+  if (!recording) { toggleRec(); toast("記録を開始しました"); }
+  pocketOn = true;
+  $("pocket").hidden = false;
+  keepAwake();
+}
+function exitPocket() {
+  pocketOn = false; $("pocket").hidden = true;
+  for (const a of athletes.values()) { updateTile(a); drawSpark(a); }
+  toast("ポケットモードを解除しました（記録は続いています）");
+}
+(() => {
+  const pk = $("pocket"); let timer = 0, t0 = 0, raf = 0;
+  const stop = () => { clearTimeout(timer); cancelAnimationFrame(raf); $("pkRing").style.setProperty("--p", 0); };
+  const anim = () => { $("pkRing").style.setProperty("--p", Math.min(1, (Date.now() - t0) / 2000)); raf = requestAnimationFrame(anim); };
+  pk.addEventListener("pointerdown", (e) => { e.preventDefault(); t0 = Date.now(); anim(); timer = setTimeout(() => { stop(); exitPocket(); }, 2000); });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => pk.addEventListener(ev, stop));
+  pk.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+  pk.addEventListener("contextmenu", (e) => e.preventDefault());
+})();
 
 function setStatus(t) { $("status").textContent = t; }
 
@@ -732,8 +1009,8 @@ function setStatus(t) { $("status").textContent = t; }
 $("addBtn").onclick = addDevice;
 $("demoBtn").onclick = addDemo;
 $("recBtn").onclick = toggleRec;
-$("csvBtn").onclick = exportCsv;
-$("sumBtn").onclick = showSummary;
+$("pocketBtn").onclick = enterPocket;
+$("historyBtn").onclick = openHistory;
 
 if (!navigator.bluetooth) {
   $("warn").style.display = "block";
@@ -744,6 +1021,7 @@ if (!navigator.bluetooth) {
 }
 renderEmpty();
 restoreKnownDevices();
+// 前回、記録中のままページが閉じられた場合も、そこまでの記録は「きろく」に残っている
 setInterval(tick, 1000);
 </script>
 </body>
