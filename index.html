@@ -171,7 +171,8 @@
              max-width: 96%; text-align: center; }
   .zbar { display: flex; height: 14px; border-radius: 999px; overflow: hidden; margin-top: 10px; background: #f6f0f3; }
   .zlist { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 6px; font-size: 11px; text-align: center; }
-  .zlist div b { display: block; font-size: 13px; }
+  .zlist div b { display: block; font-family: var(--num); font-size: 17px; font-weight: 800; line-height: 1.2; }
+  .zlist .zt { display: block; color: var(--muted); font-size: 10px; }
   .legend2 { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; margin-top: 6px; }
   .legend2 span::before { content: ""; display: inline-block; width: 14px; height: 4px; border-radius: 2px;
                           background: var(--c); margin-right: 4px; vertical-align: 3px; }
@@ -898,7 +899,8 @@ function openSession(s) {
       </div>
       <div class="chartWrap"><canvas data-key="${escH(k)}"></canvas><div class="readout"></div></div>
       <div class="zbar">${st.zones.map((z, zi) => z ? `<div style="width:${z / total * 100}%;background:${ZC[zi]}"></div>` : "").join("")}</div>
-      <div class="zlist">${[1, 2, 3, 4, 5].map((zi) => `<div style="color:${ZC[zi]}"><b>${fmtDur(st.zones[zi])}</b>Z${zi}</div>`).join("")}</div>
+      <div class="zlist">${[1, 2, 3, 4, 5].map((zi) => `<div style="color:${ZC[zi]}"><b>${Math.round(st.zones[zi] / total * 100)}%</b>` +
+        `<span class="zt">${fmtDur(st.zones[zi])}</span>Z${zi}</div>`).join("")}</div>
     </div>`;
   });
   html += `</div>`;
