@@ -62,7 +62,18 @@
                   font-size: clamp(10px, min(8cqh, 6cqw), 22px); transition: background .5s; }
   .tile .name { flex: 1; font-weight: 700; font-size: clamp(12px, min(11cqh, 8cqw), 28px); cursor: pointer;
                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tile .conn { font-size: clamp(9px, 6cqh, 13px); color: var(--muted); white-space: nowrap; }
+  /* 状態バッジ：緑＝測定中、黄＝信号なし、赤＝切断 */
+  .tile .conn { flex: none; display: flex; align-items: center; gap: .35em; white-space: nowrap;
+                font-size: clamp(10px, min(8cqh, 4.6cqw), 16px); font-weight: 700; line-height: 1;
+                padding: .35em .75em; border-radius: 999px; background: #fff; color: var(--muted);
+                box-shadow: 0 1px 4px rgba(0, 0, 0, .06); position: relative; z-index: 1; }
+  .tile .conn::before { content: ""; width: .65em; height: .65em; border-radius: 50%; background: currentColor; }
+  .tile .conn.ok { color: #1f9d63; }
+  .tile .conn.ok::before { animation: blink var(--beat, 1s) ease-in-out infinite; }
+  .tile .conn.warn { color: #b87b00; background: #fff4cc; }
+  .tile .conn.bad { color: #e0435f; background: #ffe1e7; }
+  .tile .conn.bad::before { animation: blink 1.2s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
   .tile .mid { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .tile .bpm { font-family: var(--num); font-size: min(46cqh, 25cqw); font-weight: 800; line-height: .95;
                font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
@@ -92,7 +103,7 @@
   .tile .x { position: absolute; bottom: 6px; right: 10px; background: #fff; box-shadow: none;
              color: var(--muted); padding: 2px 8px; font-size: 12px; display: none; z-index: 1; }
   .tile:hover .x { display: block; }
-  .tile.off { opacity: .55; }
+  .tile.off .mid, .tile.off canvas, .tile.off .avatar, .tile.off .name { opacity: .45; }
   .legend { display: flex; flex: none; gap: 12px; padding: 4px 14px; padding-bottom: max(6px, env(safe-area-inset-bottom));
             font-size: 11px; color: var(--muted); flex-wrap: wrap; }
   .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px;
@@ -146,6 +157,7 @@
   <span style="--c:var(--z3)">Z3 70–80%</span>
   <span style="--c:var(--z4)">Z4 80–90%</span>
   <span style="--c:var(--z5)">Z5 90%以上</span>
+  <span class="hint">🟢測定中 🟡信号なし（ずれ・離れすぎ） 🔴切断（自動で再接続します）</span>
   <span class="hint">（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
 </div>
 
@@ -343,10 +355,18 @@ function updateTile(a) {
   a.bpmEl.firstChild.textContent = bpm || "--";
   a.pctEl.textContent = bpm ? `${Math.round(bpm / max * 100)}%` : "--%";
   const bits = [];
-  if (a.contact === false) bits.push("装着不良");
   if (a.lastRR && !stale) bits.push(`RR ${a.lastRR}ms`);
   if (a.battery != null) bits.push(`🔋${a.battery}%`);
   a.extraEl.textContent = bits.join(" · ");
+  // 状態バッジ
+  let cls, msg;
+  if (!a.connected) { cls = "bad"; msg = a.connMsg || "未接続"; }
+  else if (!a.last) { cls = "warn"; msg = "信号待ち"; }
+  else if (stale) { cls = "warn"; msg = "信号なし"; }
+  else if (a.contact === false) { cls = "warn"; msg = "ズレてる？"; }
+  else { cls = "ok"; msg = "測定中"; }
+  a.connEl.className = "conn " + cls;
+  a.connEl.textContent = msg;
   const chara = profiles[a.key]?.chara || "";
   a.el.classList.toggle("has-chara", !!chara);
   const mood = !bpm ? "sleep" : "z" + z;
@@ -502,7 +522,7 @@ async function attachDevice(device) {
   if (!device._hrListener) {
     device._hrListener = true;
     device.addEventListener("gattserverdisconnected", () => {
-      a.connected = false; a.connEl.textContent = "再接続中…"; updateTile(a);
+      a.connected = false; a.connMsg = "再接続中"; updateTile(a);
       if (!a.removed) reconnect(a, 1);
     });
   }
@@ -510,7 +530,7 @@ async function attachDevice(device) {
 }
 
 async function connectGatt(a) {
-  a.connEl.textContent = "接続中…";
+  a.connMsg = "接続中";
   const server = await a.device.gatt.connect();
   const svc = await server.getPrimaryService(HR_SERVICE);
   const ch = await svc.getCharacteristic(HR_MEASUREMENT);
@@ -519,7 +539,7 @@ async function connectGatt(a) {
     onSample(a, r.bpm, r.contact, r.rr);
   });
   await ch.startNotifications();
-  a.connected = true; a.connEl.textContent = "接続";
+  a.connected = true; a.connMsg = "接続";
   try {
     const bs = await server.getPrimaryService(BATTERY_SERVICE);
     const bl = await bs.getCharacteristic(BATTERY_LEVEL);
@@ -534,7 +554,7 @@ async function reconnect(a, attempt) {
   try { await connectGatt(a); }
   catch {
     const wait = Math.min(30, 2 ** attempt);
-    a.connEl.textContent = `再接続待ち(${wait}s)`;
+    a.connMsg = "再接続中";
     setTimeout(() => reconnect(a, attempt + 1), wait * 1000);
   }
 }
@@ -549,7 +569,7 @@ async function restoreKnownDevices() {
       if (!profiles[key]) continue;
       const a = createAthlete(key, d.name || "心拍計", d);
       a.device = d;
-      a.connEl.textContent = "電波待ち…";
+      a.connMsg = "電源待ち";
       const ac = new AbortController();
       d.addEventListener("advertisementreceived", async () => {
         ac.abort();
@@ -569,7 +589,7 @@ function addDemo() {
     const idx = demoCount++;
     const a = createAthlete("demo:" + idx, "デモ " + names[idx % names.length], null);
     if (profiles[a.key].chara === undefined) { profiles[a.key].chara = idx % 2 ? "boy" : "girl"; saveProfiles(); renderName(a); }
-    a.connected = true; a.connEl.textContent = "デモ";
+    a.connected = true; a.connMsg = "デモ";
     let hr = 70 + Math.random() * 30, target = hr, phase = Math.random() * 6;
     a.demoTimer = setInterval(() => {
       phase += 0.02;
