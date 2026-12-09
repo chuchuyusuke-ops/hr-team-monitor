@@ -126,6 +126,10 @@
   .photoRow label.btn { display: inline-block; margin: 0; padding: 8px 14px; border-radius: 999px; background: #fff0f4;
                         color: #e2577f; font-weight: 700; font-size: 14px; cursor: pointer; }
   .photoRow input { display: none; }
+  #scanDlg { width: min(92vw, 420px); }
+  #scanList { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 60px; }
+  #scanList button { width: 100%; text-align: left; padding: 12px 16px; font-size: 16px; }
+  #scanList .searching { color: var(--muted); font-size: 14px; text-align: center; padding: 14px; }
   dialog select { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line);
                   background: #fffafb; color: var(--text); font-size: 16px; font-family: var(--font); }
   dialog input:focus { outline: none; border-color: #ff8fb1; }
@@ -239,6 +243,14 @@
   </form>
 </dialog>
 
+<!-- iPhoneアプリ版：近くの心拍計を探す -->
+<dialog id="scanDlg">
+  <div style="font-weight:800;color:#e2577f">💓 近くの心拍計</div>
+  <div style="font-size:13px;color:var(--muted);margin-top:4px">着けて電源を入れると、ここに出てきます。タップでつなぎます。</div>
+  <div id="scanList"></div>
+  <div class="row"><button id="scanClose">閉じる</button></div>
+</dialog>
+
 <!-- 記録を見返す画面 -->
 <div id="review" hidden>
   <div class="rvHead">
@@ -312,6 +324,78 @@ function parseHeartRate(dv) {
   return { bpm, contact, rr };
 }
 
+// ---- iPhoneアプリ版（ネイティブ）との橋渡し ----
+// アプリ版では Bluetooth と「画面を消している間の記録」を iPhone 側（Swift）が担当する
+const NATIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hr);
+const native = (msg) => { try { window.webkit.messageHandlers.hr.postMessage(msg); } catch {} };
+const nativeFound = new Map();
+window.__nativeHR = (ev) => {
+  const a = ev.id ? athletes.get("ble:" + ev.id) : null;
+  switch (ev.type) {
+    case "found": nativeFound.set(ev.id, ev); renderScanList(); break;
+    case "state": {
+      if (ev.state === "forgotten") return;
+      const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
+      t.connected = ev.state === "connected";
+      t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
+      updateTile(t); setStatus(`${athletes.size}台`); renderScanList(); break;
+    }
+    case "hr": if (a) { a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || []); } break;
+    case "battery": if (a) { a.battery = ev.level; updateTile(a); } break;
+    case "samples": backfill(ev.samples || []); break;
+    case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「チーム心拍」→ Bluetooth をオンにしてください");
+               else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
+  }
+};
+function renderScanList() {
+  if (!NATIVE || !$("scanDlg").open) return;
+  const list = [...nativeFound.values()].filter((d) => !athletes.get("ble:" + d.id)?.connected);
+  $("scanList").innerHTML = list.length ? "" : `<div class="searching">さがしています…</div>`;
+  for (const d of list) {
+    const b = document.createElement("button");
+    b.textContent = "💓 " + (d.name || "心拍計");
+    b.onclick = () => { native({ cmd: "connect", id: d.id }); $("scanDlg").close(); };
+    $("scanList").appendChild(b);
+  }
+}
+// アプリに戻ってきたとき：状態を取り直し、裏でためていた記録を受け取る
+let lastResume = 0;
+function nativeResume() {
+  if (Date.now() - lastResume < 1500) return;   // 二重に呼ばれても1回だけ
+  lastResume = Date.now();
+  native({ cmd: "sync" });
+  if (recording) {
+    recording.paused = true;
+    native({ cmd: "getSamples", since: recording.start });
+    setTimeout(() => { if (recording) recording.paused = false; }, 3000);
+  }
+}
+window.__appResumed = nativeResume;
+
+// 画面を消していた間に iPhone 側がためておいた心拍を、記録に取り込む
+function backfill(samples) {
+  const r = recording;
+  if (!r) return;
+  r.paused = false;
+  const lastOff = r.t.length ? r.t[r.t.length - 1] : -1;
+  const nowOff = Math.round((Date.now() - r.start) / 1000);
+  const bySec = new Map();
+  for (const [t, id, bpm] of samples) {
+    const off = Math.round((t - r.start) / 1000);
+    if (off <= lastOff || off >= nowOff) continue;
+    if (!bySec.has(off)) bySec.set(off, {});
+    bySec.get(off)["ble:" + id] = bpm;
+  }
+  const offs = [...bySec.keys()].sort((x, y) => x - y);
+  for (const off of offs) {
+    const vals = bySec.get(off);
+    r.t.push(off);
+    for (const k of Object.keys(vals)) if (!r.hr[k]) { r.hr[k] = new Array(r.t.length - 1).fill(null); r.people[k] = snapshotPerson(k); }
+    for (const k in r.hr) r.hr[k].push(vals[k] ?? null);
+  }
+  if (offs.length >= 3) { toast(`画面を消していた間の記録（${fmtDur(offs.length)}）を取り込みました`); db.put(r).catch(() => {}); }
+}
+
 // ---- tile UI ----
 function createAthlete(key, defaultName, device) {
   if (athletes.has(key)) return athletes.get(key);
@@ -377,6 +461,7 @@ function renderName(a) {
 function removeAthlete(a) {
   a.removed = true;
   clearInterval(a.demoTimer);
+  if (a.device?.native) native({ cmd: "forget", id: a.device.id });
   try { a.device?.gatt?.connected && a.device.gatt.disconnect(); } catch {}
   a.el.remove();
   athletes.delete(a.key);
@@ -576,6 +661,13 @@ function renderEmpty() {
 
 // ---- Bluetooth connect ----
 async function addDevice() {
+  if (NATIVE) {
+    nativeFound.clear();
+    $("scanDlg").showModal(); renderScanList();
+    native({ cmd: "scan" });
+    $("scanDlg").onclose = () => native({ cmd: "stopScan" });
+    return;
+  }
   try {
     const device = await navigator.bluetooth.requestDevice({
       filters: [{ services: [HR_SERVICE] }],
@@ -649,6 +741,7 @@ async function keepAwake() {
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  if (NATIVE) { hiddenAt = 0; nativeResume(); return; }
   keepAwake();
   const away = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : 0;
   hiddenAt = 0;
@@ -671,6 +764,7 @@ function toast(msg) {
 
 // Restore devices this browser was already allowed to use (Chrome with getDevices support)
 async function restoreKnownDevices() {
+  if (NATIVE) { native({ cmd: "sync" }); return; }
   if (!navigator.bluetooth?.getDevices) return;
   try {
     const devices = await navigator.bluetooth.getDevices();
@@ -750,7 +844,7 @@ function tick() {
   keepAwake();
   if (athletes.size) {
     const awake = wakeLock && !wakeLock.released;
-    setStatus(`${athletes.size}台 · ` + (awake ? "🔆画面ON固定中" : "⚠ 画面が消えると止まります"));
+    setStatus(`${athletes.size}台 · ` + (NATIVE ? "📱画面を消しても記録OK" : awake ? "🔆画面ON固定中" : "⚠ 画面が消えると止まります"));
   }
   for (const a of athletes.values()) {
     const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
@@ -758,7 +852,7 @@ function tick() {
     if (a.history.length > HISTORY_SEC) a.history.shift();
     if (!pocketOn) { updateTile(a); drawSpark(a); }
   }
-  if (recording) {
+  if (recording && !recording.paused) {
     const r = recording;
     r.t.push(Math.round((now - r.start) / 1000));
     for (const a of athletes.values()) {
@@ -784,9 +878,11 @@ async function toggleRec() {
   if (!recording) {
     recording = { id: Date.now(), start: Date.now(), end: Date.now(), t: [], hr: {}, people: {} };
     btn.classList.add("rec");
+    if (NATIVE) native({ cmd: "recStart" });
     keepAwake();
   } else {
     const r = recording; recording = null;
+    if (NATIVE) native({ cmd: "recStop" });
     btn.classList.remove("rec"); btn.textContent = "● 記録開始";
     if (r.t.length < 3) { db.del(r.id).catch(() => {}); toast("記録が短すぎたので保存しませんでした"); return; }
     try { await db.put(r); toast("記録を保存しました 📖「きろく」から見られます"); }
@@ -816,9 +912,11 @@ function exportCsv(s) {
     const d = new Date(s.start + off * 1000);
     lines.push([`${d.getHours()}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`, off, ...keys.map((k) => s.hr[k][i] ?? "")].join(","));
   });
-  const blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv" });
-  const a = document.createElement("a");
   const d = new Date(s.start);
+  const fname = `heartrate_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
+  if (NATIVE) { native({ cmd: "share", text: "\ufeff" + lines.join("\n"), filename: fname }); return; }
+  const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `heartrate_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}.csv`;
   a.click();
@@ -1016,7 +1114,8 @@ $("recBtn").onclick = toggleRec;
 $("pocketBtn").onclick = enterPocket;
 $("historyBtn").onclick = openHistory;
 
-if (!navigator.bluetooth) {
+$("scanClose").onclick = () => $("scanDlg").close();
+if (!navigator.bluetooth && !NATIVE) {
   $("warn").style.display = "block";
   $("warn").innerHTML = "このブラウザはWeb Bluetoothに対応していません。<br>" +
     "Android・Windows・Mac・ChromebookのChrome / Edgeで開いてください（iPhone・iPadは「Bluefy」ブラウザを使用）。<br>" +
