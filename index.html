@@ -31,6 +31,10 @@
   button.primary { background: linear-gradient(135deg, #ff8fb1, #ff6f9c); color: #fff; }
   button.rec { background: #ff5d8f; color: #fff; }
   .spacer { flex: 1; }
+  #toast { position: fixed; left: 50%; bottom: 40px; transform: translate(-50%, 30px); opacity: 0; pointer-events: none;
+           width: max-content; max-width: 90vw; background: #4a3b47; color: #fff; padding: 12px 18px; border-radius: 18px; font-size: 14px;
+           line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,.2); transition: .35s; z-index: 10; text-align: center; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
   .status { color: var(--muted); font-size: 13px; }
   #warn { display: none; flex: none; margin: 4px 12px 0; padding: 8px 14px; border-radius: 16px;
           background: #fff4cf; color: #8a6a12; font-size: 13px; line-height: 1.5; }
@@ -150,6 +154,7 @@
   <span class="status" id="status"></span>
 </header>
 <div id="warn"></div>
+<div id="toast"></div>
 <div id="grid"></div>
 <div class="legend">
   <span style="--c:var(--z1)">Z1 50–60%</span>
@@ -510,7 +515,7 @@ async function addDevice() {
     });
     await attachDevice(device);
   } catch (e) {
-    if (e.name !== "NotFoundError") setStatus("接続エラー: " + e.message);
+    if (e.name !== "NotFoundError") toast("接続できませんでした：" + e.message);
   }
 }
 
@@ -534,10 +539,14 @@ async function connectGatt(a) {
   const server = await a.device.gatt.connect();
   const svc = await server.getPrimaryService(HR_SERVICE);
   const ch = await svc.getCharacteristic(HR_MEASUREMENT);
-  ch.addEventListener("characteristicvaluechanged", (ev) => {
+  // つなぎ直しのたびに受信の登録が二重にならないよう、前の登録を外してから付ける
+  if (a.hrChar && a.hrHandler) a.hrChar.removeEventListener("characteristicvaluechanged", a.hrHandler);
+  a.hrHandler = (ev) => {
     const r = parseHeartRate(ev.target.value);
     onSample(a, r.bpm, r.contact, r.rr);
-  });
+  };
+  a.hrChar = ch;
+  ch.addEventListener("characteristicvaluechanged", a.hrHandler);
   await ch.startNotifications();
   a.connected = true; a.connMsg = "接続";
   try {
@@ -550,13 +559,46 @@ async function connectGatt(a) {
 }
 
 async function reconnect(a, attempt) {
-  if (a.removed || a.connected) return;
+  clearTimeout(a.reconnectTimer);
+  if (a.removed || a.connected || a.reconnecting) return;
+  a.reconnecting = true;
   try { await connectGatt(a); }
   catch {
     const wait = Math.min(30, 2 ** attempt);
     a.connMsg = "再接続中";
-    setTimeout(() => reconnect(a, attempt + 1), wait * 1000);
+    a.reconnectTimer = setTimeout(() => reconnect(a, attempt + 1), wait * 1000);
+  } finally { a.reconnecting = false; }
+}
+
+// ---- バックグラウンド対策 ----
+// ① 心拍計がつながっている間は画面を消さない（スリープすると通信が止まるため）
+async function keepAwake() {
+  if (!navigator.wakeLock || document.visibilityState !== "visible" || athletes.size === 0) return;
+  if (wakeLock && !wakeLock.released) return;
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+}
+// ② アプリに戻ってきたら、すぐに全員つなぎ直す
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  keepAwake();
+  const away = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : 0;
+  hiddenAt = 0;
+  for (const a of athletes.values()) {
+    if (!a.device || a.removed) continue;
+    if (!a.connected || !a.device.gatt.connected) { a.connected = false; reconnect(a, 0); }
+    else if (Date.now() - a.last > 3000) {
+      // つながったまま受信だけ止まっている場合は受信を登録し直す
+      connectGatt(a).catch(() => { a.connected = false; reconnect(a, 0); });
+    }
   }
+  if (away >= 3) toast(`画面を離れていた ${away}秒間は、測定が止まっていた可能性があります。` +
+                       (recording ? "（その間の記録は空欄になります）" : ""));
+});
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove("show"), 6000);
 }
 
 // Restore devices this browser was already allowed to use (Chrome with getDevices support)
@@ -605,6 +647,11 @@ function addDemo() {
 // ---- recording ----
 function tick() {
   const now = Date.now();
+  keepAwake();
+  if (athletes.size) {
+    const awake = wakeLock && !wakeLock.released;
+    setStatus(`${athletes.size}台 · ` + (awake ? "🔆画面ON固定中" : "⚠ 画面が消えると止まります"));
+  }
   for (const a of athletes.values()) {
     const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
     a.history.push(live);
@@ -629,13 +676,12 @@ async function toggleRec() {
     recording = { start: Date.now(), rows: [], keys: new Set() };
     btn.classList.add("rec");
     $("csvBtn").disabled = true; $("sumBtn").disabled = true;
-    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+    keepAwake();
   } else {
     recording.end = Date.now();
     lastSession = recording; recording = null;
     btn.classList.remove("rec"); btn.textContent = "● 記録開始";
     $("csvBtn").disabled = false; $("sumBtn").disabled = false;
-    try { await wakeLock?.release(); } catch {}
   }
 }
 let lastSession = null;
@@ -688,11 +734,6 @@ $("demoBtn").onclick = addDemo;
 $("recBtn").onclick = toggleRec;
 $("csvBtn").onclick = exportCsv;
 $("sumBtn").onclick = showSummary;
-document.addEventListener("visibilitychange", async () => {
-  if (recording && document.visibilityState === "visible") {
-    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
-  }
-});
 
 if (!navigator.bluetooth) {
   $("warn").style.display = "block";
