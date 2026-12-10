@@ -280,6 +280,8 @@ window.addEventListener("error",function(e){show((e.message||e)+(e.lineno?" (行
 window.addEventListener("unhandledrejection",function(e){var r=e.reason;show("(async) "+(r&&r.message?r.message:r));});})();
 </script>
 <script>
+try {
+
 "use strict";
 const HR_SERVICE = "heart_rate";
 const HR_MEASUREMENT = "heart_rate_measurement";
@@ -1137,6 +1139,10 @@ renderEmpty();
 try { restoreKnownDevices().catch((e) => showErr("前回の心拍計の復元でエラー: " + (e && e.message || e))); } catch (e) { showErr("前回の心拍計の復元でエラー: " + (e && e.message || e)); }
 // 前回、記録中のままページが閉じられた場合も、そこまでの記録は「きろく」に残っている
 setInterval(tick, 1000);
+
+} catch (e) {
+  window.showErr && window.showErr("起動エラー: " + (e && (e.name + ": " + e.message + " / " + (e.stack || "").split("\n").slice(0,3).join(" | ")) || e));
+}
 </script>
 </body>
 </html>
