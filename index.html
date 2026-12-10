@@ -326,7 +326,8 @@ function parseHeartRate(dv) {
 
 // ---- iPhoneアプリ版（ネイティブ）との橋渡し ----
 // アプリ版では Bluetooth と「画面を消している間の記録」を iPhone 側（Swift）が担当する
-const NATIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hr);
+// アプリ版は hrapp:// で開く。Bluefy など他のブラウザをアプリ版と取り違えないよう、アドレスでも確認する
+const NATIVE = location.protocol === "hrapp:" && !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hr);
 const native = (msg) => { try { window.webkit.messageHandlers.hr.postMessage(msg); } catch {} };
 const nativeFound = new Map();
 window.__nativeHR = (ev) => {
