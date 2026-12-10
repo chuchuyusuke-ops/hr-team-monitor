@@ -275,6 +275,7 @@
 <script>
 // エラーが起きたら画面上の黄色い欄に表示する（原因調べ用）
 (function(){var shown=0;function show(m){if(shown++>3)return;var go=function(){var w=document.getElementById("warn");if(!w)return setTimeout(go,50);w.style.display="block";w.innerHTML+=(w.innerHTML?"<br>":"")+"⚠ エラー: "+String(m).replace(/</g,"&lt;");};go();}
+window.showErr=show;
 window.addEventListener("error",function(e){show((e.message||e)+(e.lineno?" (行 "+e.lineno+")":""));});
 window.addEventListener("unhandledrejection",function(e){var r=e.reason;show("(async) "+(r&&r.message?r.message:r));});})();
 </script>
@@ -1122,7 +1123,10 @@ $("pocketBtn").onclick = enterPocket;
 $("historyBtn").onclick = openHistory;
 
 $("scanClose").onclick = () => $("scanDlg").close();
-if (!navigator.bluetooth && !NATIVE) {
+// Bluefy などで navigator.bluetooth を読むだけでエラーになることがあるので、安全に調べる
+let hasBT = false;
+try { hasBT = !!navigator.bluetooth; } catch (e) { showErr("Bluetoothの準備でエラー: " + (e && e.message || e)); }
+if (!hasBT && !NATIVE) {
   $("warn").style.display = "block";
   $("warn").innerHTML = "このブラウザはWeb Bluetoothに対応していません。<br>" +
     "Android・Windows・Mac・ChromebookのChrome / Edgeで開いてください（iPhone・iPadは「Bluefy」ブラウザを使用）。<br>" +
@@ -1130,7 +1134,7 @@ if (!navigator.bluetooth && !NATIVE) {
   $("addBtn").disabled = true;
 }
 renderEmpty();
-restoreKnownDevices();
+try { restoreKnownDevices().catch((e) => showErr("前回の心拍計の復元でエラー: " + (e && e.message || e))); } catch (e) { showErr("前回の心拍計の復元でエラー: " + (e && e.message || e)); }
 // 前回、記録中のままページが閉じられた場合も、そこまでの記録は「きろく」に残っている
 setInterval(tick, 1000);
 </script>
