@@ -1194,6 +1194,7 @@ function unlockAudio() {
 function beep(freq = 880, dur = 0.15, times = 1) {
   if (!audioCtx) return;
   try {
+    if (audioCtx.state !== "running") audioCtx.resume();
     for (let i = 0; i < times; i++) {
       const t0 = audioCtx.currentTime + i * (dur + 0.08);
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -1201,6 +1202,33 @@ function beep(freq = 880, dur = 0.15, times = 1) {
       g.gain.setValueAtTime(g.gain.value, t0 + dur * 0.8); g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
       o.connect(g).connect(audioCtx.destination); o.start(t0); o.stop(t0 + dur);
     }
+  } catch {}
+}
+// 審判のホイッスル風の音（高い音をコロコロ揺らし、息の音を少し混ぜる）
+function whistle(dur = 1.4) {
+  if (!audioCtx) return;
+  try {
+    if (audioCtx.state !== "running") audioCtx.resume();
+    const t0 = audioCtx.currentTime + 0.02, t1 = t0 + dur;
+    const out = audioCtx.createGain();
+    out.gain.setValueAtTime(0.0001, t0);
+    out.gain.exponentialRampToValueAtTime(0.5, t0 + 0.03);
+    out.gain.setValueAtTime(0.5, t1 - 0.08);
+    out.gain.exponentialRampToValueAtTime(0.0001, t1);
+    out.connect(audioCtx.destination);
+    const o = audioCtx.createOscillator(); o.type = "sine"; o.frequency.value = 2900;
+    const lfo = audioCtx.createOscillator(); lfo.frequency.value = 32;          // 玉が転がる「ルルル」
+    const lfoF = audioCtx.createGain(); lfoF.gain.value = 180; lfo.connect(lfoF).connect(o.frequency);
+    const am = audioCtx.createGain(); am.gain.value = 0.7;
+    const lfoA = audioCtx.createGain(); lfoA.gain.value = 0.3; lfo.connect(lfoA).connect(am.gain);
+    o.connect(am).connect(out);
+    const len = Math.floor(audioCtx.sampleRate * dur), buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const n = audioCtx.createBufferSource(); n.buffer = buf;
+    const bp = audioCtx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 2900; bp.Q.value = 6;
+    const ng = audioCtx.createGain(); ng.gain.value = 0.25;
+    n.connect(bp).connect(ng).connect(out);
+    o.start(t0); lfo.start(t0); n.start(t0); o.stop(t1); lfo.stop(t1); n.stop(t1);
   } catch {}
 }
 function flash() {
@@ -1247,7 +1275,7 @@ function timerTick() {
   if (!timer.running) return;
   if (v.key !== timer.lastKey) {          // 切り替わり・終了
     if (timer.lastKey !== null) {
-      if (v.key === "end") { beep(1047, 1.5); flash(); }
+      if (v.key === "end") { whistle(1.5); flash(); }
       else if (v.cls === "work") { beep(1047, 0.8); flash(); }
       else if (v.cls === "rest") { beep(660, 0.5, 2); flash(); }
     }
