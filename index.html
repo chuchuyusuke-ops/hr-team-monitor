@@ -212,6 +212,8 @@
   .tPane { display: none; } .tPane.sel { display: block; }
   .tPresets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .tPresets button { flex: 1; }
+  .tPeople button { flex: 1 0 20%; padding: 8px 4px; }
+  .tPeople button.sel { background: linear-gradient(135deg, #ff8fb1, #ff6f9c); color: #fff; }
   .tRow { display: flex; gap: 8px; } .tRow > div { flex: 1; }
   .pkTimer { font-family: var(--num); font-size: 64px; font-weight: 800; color: #2b2b2b; line-height: 1.2; }
   .pkTimer small { display: block; font-size: 15px; font-family: var(--font); }
@@ -294,10 +296,12 @@
     <div class="tRow"><div><label>分</label><input id="cdMin" type="number" min="0" max="180"></div><div><label>秒</label><input id="cdSec" type="number" min="0" max="59"></div></div>
   </div>
   <div class="tPane" data-m="iv">
+    <label>人数（組で順番に交代するとき）</label>
+    <div class="tPresets tPeople"><button data-p="1">1人</button><button data-p="2">2人</button><button data-p="3">3人</button><button data-p="4">4人</button><button data-p="5">5人</button><button data-p="6">6人</button><button data-p="7">7人</button><button data-p="8">8人</button></div>
     <div class="tRow">
-      <div><label>練習（秒）</label><input id="ivWork" type="number" min="1" max="3600"></div>
-      <div><label>休憩（秒）</label><input id="ivRest" type="number" min="0" max="3600"></div>
-      <div><label>セット数</label><input id="ivSets" type="number" min="1" max="99"></div>
+      <div><label id="ivWorkL">練習（秒）</label><input id="ivWork" type="number" min="1" max="3600"></div>
+      <div id="ivRestBox"><label>休憩（秒）</label><input id="ivRest" type="number" min="0" max="3600"></div>
+      <div><label id="ivSetsL">セット数</label><input id="ivSets" type="number" min="1" max="99"></div>
     </div>
   </div>
   <div style="font-size:12px;color:var(--muted);margin-top:12px">終わり・切り替わりで「ピッ」と鳴ります（マナーモードだと鳴りません）。</div>
@@ -1176,7 +1180,7 @@ function exitPocket() {
 // ---- タイマー（ストップウォッチ・カウントダウン・インターバル） ----
 // 時刻（Date.now）から計算するので、画面が止まっていても時間はずれない
 const TIMER_KEY = "hrTeamMonitor.timer.v1";
-const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, sets: 8 },
+const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, sets: 8, people: 1 },
   (() => { try { return JSON.parse(localStorage.getItem(TIMER_KEY) || "{}"); } catch { return {}; } })());
 let timer = null;   // { mode, acc, startAt, running, total, work, rest, sets, lastKey, lastLeft, done }
 let audioCtx = null;
@@ -1218,6 +1222,13 @@ function timerView() {
     return left <= 0 ? { label: "⏳ 終了", time: "0:00", cls: "done", key: "end", left: 0 }
                      : { label: "⏳", time: fmtT(left), cls: "", key: "cd", left };
   }
+  if (timer.people > 1) {   // 組で順番に交代：1人ずつ work 秒、全員終わったら次の周
+    const total = timer.sets * timer.people * timer.work;
+    if (e >= total) return { label: "🏁 終了", time: "0:00", cls: "done", key: "end", left: 0 };
+    const idx = Math.floor(e / timer.work), round = Math.floor(idx / timer.people), person = idx % timer.people;
+    const left = Math.ceil(((idx + 1) * timer.work - e) / 1000);
+    return { label: `🔥 ${person + 1}人め/${timer.people}人・${round + 1}周目`, time: fmtT(left), cls: "work", key: `p${idx}`, left };
+  }
   const cycle = timer.work + timer.rest, total = timer.sets * timer.work + (timer.sets - 1) * timer.rest;
   if (e >= total) return { label: "🏁 終了", time: "0:00", cls: "done", key: "end", left: 0 };
   const set = Math.floor(e / cycle), within = e - set * cycle, working = within < timer.work;
@@ -1250,7 +1261,7 @@ function startTimer(mode) {
   unlockAudio();
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
-  if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets });
+  if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets, people: tSet.people });
   if (mode !== "sw") beep(1047, 0.2);
   timerTick(); layoutGrid();
 }
@@ -1260,7 +1271,15 @@ function selectTimerMode(m) {
   document.querySelectorAll("#timerDlg .tTabs button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
   document.querySelectorAll("#timerDlg .tPane").forEach((p) => p.classList.toggle("sel", p.dataset.m === m));
 }
+function selectPeople(n) {
+  tSet.people = n;
+  document.querySelectorAll("#timerDlg .tPeople button").forEach((b) => b.classList.toggle("sel", Number(b.dataset.p) === n));
+  $("ivRestBox").style.display = n > 1 ? "none" : "";
+  $("ivWorkL").textContent = n > 1 ? "1人の時間（秒）" : "練習（秒）";
+  $("ivSetsL").textContent = n > 1 ? "周回数" : "セット数";
+}
 function openTimer() {
+  selectPeople(tSet.people || 1);
   $("cdMin").value = tSet.cdMin; $("cdSec").value = tSet.cdSec;
   $("ivWork").value = tSet.work; $("ivRest").value = tSet.rest; $("ivSets").value = tSet.sets;
   selectTimerMode(tSet.mode); $("timerDlg").showModal();
@@ -1277,6 +1296,7 @@ document.querySelectorAll("#timerDlg .tTabs button").forEach((b) => (b.onclick =
 document.querySelectorAll("#timerDlg .tPresets button").forEach((b) => (b.onclick = () => {
   $("cdMin").value = b.dataset.min; $("cdSec").value = 0; readTimerForm(); $("timerDlg").close(); startTimer("cd");
 }));
+document.querySelectorAll("#timerDlg .tPeople button").forEach((b) => (b.onclick = () => selectPeople(Number(b.dataset.p))));
 $("tCancel").onclick = () => $("timerDlg").close();
 $("tStart").onclick = () => { readTimerForm(); $("timerDlg").close(); startTimer(tSet.mode); };
 $("tPlay").onclick = () => {
