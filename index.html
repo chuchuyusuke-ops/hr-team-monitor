@@ -193,6 +193,29 @@
   .pkHint { margin-top: 18px; font-size: 13px; color: #1f1f1f; display: flex; align-items: center; gap: 8px; justify-content: center; }
   .pkRing { width: 22px; height: 22px; border-radius: 50%; display: inline-block;
             background: conic-gradient(#ff8fb1 calc(var(--p, 0) * 1turn), #151515 0); }
+  /* ---- タイマー ---- */
+  #tbar { display: none; flex: none; margin: 2px 12px 0; padding: 2px 4px 2px 12px; border-radius: 16px; background: #fff;
+          align-items: center; gap: 8px; box-shadow: 0 4px 14px rgba(214, 140, 165, .18); transition: background .3s; }
+  #tbar.on { display: flex; }
+  #tbar.work { background: #ffd3df; } #tbar.rest { background: #dff0ff; } #tbar.done { background: #fff3c6; }
+  #tbar .tLabel { font-weight: 700; font-size: 13px; white-space: nowrap; }
+  #tbar .tTime { flex: 1; font-family: var(--num); font-weight: 800; font-size: 22px;
+                 line-height: 1.2; font-variant-numeric: tabular-nums; }
+  #tbar button { padding: 4px 10px; font-size: 13px; box-shadow: none; }
+  body.flash::after { content: ""; position: fixed; inset: 0; background: #fff; opacity: .85; pointer-events: none; z-index: 50;
+                      animation: flashOut .5s forwards; }
+  @keyframes flashOut { to { opacity: 0; } }
+  #timerDlg { width: min(92vw, 420px); }
+  .tTabs { display: flex; gap: 6px; margin-top: 10px; }
+  .tTabs button { flex: 1; padding: 8px 6px; font-size: 13px; }
+  .tTabs button.sel { background: linear-gradient(135deg, #ff8fb1, #ff6f9c); color: #fff; }
+  .tPane { display: none; } .tPane.sel { display: block; }
+  .tPresets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .tPresets button { flex: 1; }
+  .tRow { display: flex; gap: 8px; } .tRow > div { flex: 1; }
+  .pkTimer { font-family: var(--num); font-size: 64px; font-weight: 800; color: #2b2b2b; line-height: 1.2; }
+  .pkTimer small { display: block; font-size: 15px; font-family: var(--font); }
+  .pkTimer.flashOn { color: #777; }
   @media (max-width: 600px) {
     header h1 { display: none; }
     button { padding: 7px 11px; font-size: 13px; }
@@ -208,11 +231,17 @@
   <button id="recBtn">● 記録開始</button>
   <button id="pocketBtn">🌙 ポケット</button>
   <button id="historyBtn">📖 きろく</button>
+  <button id="timerBtn">⏱ タイマー</button>
   <button id="demoBtn">デモ</button>
   <div class="spacer"></div>
   <span class="status" id="status"></span>
 </header>
 <div id="warn"></div>
+<div id="tbar">
+  <span class="tLabel" id="tLabel"></span>
+  <span class="tTime" id="tTime">0:00</span>
+  <button id="tPlay">⏸</button><button id="tReset">↺</button><button id="tClose">✕</button>
+</div>
 <div id="toast"></div>
 <div id="grid"></div>
 <div class="legend">
@@ -251,6 +280,30 @@
   <div class="row"><button id="scanClose">閉じる</button></div>
 </dialog>
 
+<!-- タイマー -->
+<dialog id="timerDlg">
+  <div style="font-weight:800;color:#e2577f">⏱ タイマー</div>
+  <div class="tTabs">
+    <button data-m="sw">ストップウォッチ</button><button data-m="cd">カウントダウン</button><button data-m="iv">インターバル</button>
+  </div>
+  <div class="tPane" data-m="sw">
+    <div style="font-size:13px;color:var(--muted);margin-top:12px">スタートから時間をはかります。</div>
+  </div>
+  <div class="tPane" data-m="cd">
+    <div class="tPresets"><button data-min="1">1分</button><button data-min="3">3分</button><button data-min="5">5分</button><button data-min="10">10分</button></div>
+    <div class="tRow"><div><label>分</label><input id="cdMin" type="number" min="0" max="180"></div><div><label>秒</label><input id="cdSec" type="number" min="0" max="59"></div></div>
+  </div>
+  <div class="tPane" data-m="iv">
+    <div class="tRow">
+      <div><label>練習（秒）</label><input id="ivWork" type="number" min="1" max="3600"></div>
+      <div><label>休憩（秒）</label><input id="ivRest" type="number" min="0" max="3600"></div>
+      <div><label>セット数</label><input id="ivSets" type="number" min="1" max="99"></div>
+    </div>
+  </div>
+  <div style="font-size:12px;color:var(--muted);margin-top:12px">終わり・切り替わりで「ピッ」と鳴ります（マナーモードだと鳴りません）。</div>
+  <div class="row"><button id="tCancel">閉じる</button><button id="tStart" class="primary">スタート</button></div>
+</dialog>
+
 <!-- 記録を見返す画面 -->
 <div id="review" hidden>
   <div class="rvHead">
@@ -266,6 +319,7 @@
 <div id="pocket" hidden>
   <div class="pkInner">
     <div class="pkMoon">🌙</div>
+    <div class="pkTimer" id="pkTimer" hidden></div>
     <div class="pkTime" id="pkTime">00:00</div>
     <div class="pkInfo" id="pkInfo"></div>
     <div class="pkHint"><span class="pkRing" id="pkRing"></span>2秒ながおしで解除</div>
@@ -1118,6 +1172,122 @@ function exitPocket() {
   pk.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
   pk.addEventListener("contextmenu", (e) => e.preventDefault());
 })();
+
+// ---- タイマー（ストップウォッチ・カウントダウン・インターバル） ----
+// 時刻（Date.now）から計算するので、画面が止まっていても時間はずれない
+const TIMER_KEY = "hrTeamMonitor.timer.v1";
+const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, sets: 8 },
+  (() => { try { return JSON.parse(localStorage.getItem(TIMER_KEY) || "{}"); } catch { return {}; } })());
+let timer = null;   // { mode, acc, startAt, running, total, work, rest, sets, lastKey, lastLeft, done }
+let audioCtx = null;
+function unlockAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    beep(0, 0.01);
+  } catch {}
+}
+function beep(freq = 880, dur = 0.15, times = 1) {
+  if (!audioCtx) return;
+  try {
+    for (let i = 0; i < times; i++) {
+      const t0 = audioCtx.currentTime + i * (dur + 0.08);
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = freq || 440; g.gain.value = freq ? 0.4 : 0.0001;
+      g.gain.setValueAtTime(g.gain.value, t0 + dur * 0.8); g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g).connect(audioCtx.destination); o.start(t0); o.stop(t0 + dur);
+    }
+  } catch {}
+}
+function flash() {
+  if (pocketOn) { const el = $("pkTimer"); el.classList.add("flashOn"); setTimeout(() => el.classList.remove("flashOn"), 600); return; }
+  document.body.classList.remove("flash"); void document.body.offsetWidth; document.body.classList.add("flash");
+  setTimeout(() => document.body.classList.remove("flash"), 600);
+}
+const fmtT = (sec) => {
+  sec = Math.max(0, sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+  return h ? `${h}:${pad2(m)}:${pad2(s)}` : `${m}:${pad2(s)}`;
+};
+const tElapsed = () => timer.acc + (timer.running ? Date.now() - timer.startAt : 0);
+function timerView() {
+  const e = tElapsed();
+  if (timer.mode === "sw") return { label: "⏱", time: fmtT(Math.floor(e / 1000)), cls: "", key: "sw" };
+  if (timer.mode === "cd") {
+    const left = Math.ceil((timer.total - e) / 1000);
+    return left <= 0 ? { label: "⏳ 終了", time: "0:00", cls: "done", key: "end", left: 0 }
+                     : { label: "⏳", time: fmtT(left), cls: "", key: "cd", left };
+  }
+  const cycle = timer.work + timer.rest, total = timer.sets * timer.work + (timer.sets - 1) * timer.rest;
+  if (e >= total) return { label: "🏁 終了", time: "0:00", cls: "done", key: "end", left: 0 };
+  const set = Math.floor(e / cycle), within = e - set * cycle, working = within < timer.work;
+  const left = Math.ceil(((working ? timer.work : cycle) - within) / 1000);
+  return { label: (working ? "🔥 練習 " : "💤 休憩 ") + `${set + 1}/${timer.sets}`, time: fmtT(left),
+           cls: working ? "work" : "rest", key: `${set}-${working}`, left };
+}
+function timerTick() {
+  if (!timer) return;
+  const v = timerView();
+  $("tLabel").textContent = v.label; $("tTime").textContent = v.time;
+  $("tbar").className = "on " + v.cls;
+  $("tPlay").textContent = timer.running ? "⏸" : "▶";
+  const pk = $("pkTimer"); pk.hidden = false;
+  pk.innerHTML = `${v.time}<small>${escH(v.label)}</small>`;
+  if (!timer.running) return;
+  if (v.key !== timer.lastKey) {          // 切り替わり・終了
+    if (timer.lastKey !== null) {
+      if (v.key === "end") { beep(1047, 0.6); flash(); }
+      else if (v.cls === "work") { beep(1047, 0.35); flash(); }
+      else if (v.cls === "rest") { beep(660, 0.18, 2); flash(); }
+    }
+    timer.lastKey = v.key;
+    if (v.key === "end") { timer.acc = tElapsed(); timer.running = false; timerTick(); return; }
+  } else if (v.left && v.left <= 3 && v.left !== timer.lastLeft) beep(880, 0.08);   // 残り3・2・1秒
+  timer.lastLeft = v.left;
+}
+setInterval(timerTick, 200);
+function startTimer(mode) {
+  unlockAudio();
+  timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
+  if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
+  if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets });
+  if (mode !== "sw") beep(1047, 0.2);
+  timerTick(); layoutGrid();
+}
+function closeTimer() { timer = null; $("tbar").className = ""; $("pkTimer").hidden = true; layoutGrid(); }
+function selectTimerMode(m) {
+  tSet.mode = m;
+  document.querySelectorAll("#timerDlg .tTabs button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
+  document.querySelectorAll("#timerDlg .tPane").forEach((p) => p.classList.toggle("sel", p.dataset.m === m));
+}
+function openTimer() {
+  $("cdMin").value = tSet.cdMin; $("cdSec").value = tSet.cdSec;
+  $("ivWork").value = tSet.work; $("ivRest").value = tSet.rest; $("ivSets").value = tSet.sets;
+  selectTimerMode(tSet.mode); $("timerDlg").showModal();
+}
+function readTimerForm() {
+  const n = (id, d, lo, hi) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  tSet.cdMin = n("cdMin", 3, 0, 180); tSet.cdSec = n("cdSec", 0, 0, 59);
+  if (tSet.cdMin * 60 + tSet.cdSec === 0) tSet.cdSec = 10;
+  tSet.work = n("ivWork", 30, 1, 3600); tSet.rest = n("ivRest", 30, 0, 3600); tSet.sets = n("ivSets", 8, 1, 99);
+  try { localStorage.setItem(TIMER_KEY, JSON.stringify(tSet)); } catch {}
+}
+$("timerBtn").onclick = openTimer;
+document.querySelectorAll("#timerDlg .tTabs button").forEach((b) => (b.onclick = () => selectTimerMode(b.dataset.m)));
+document.querySelectorAll("#timerDlg .tPresets button").forEach((b) => (b.onclick = () => {
+  $("cdMin").value = b.dataset.min; $("cdSec").value = 0; readTimerForm(); $("timerDlg").close(); startTimer("cd");
+}));
+$("tCancel").onclick = () => $("timerDlg").close();
+$("tStart").onclick = () => { readTimerForm(); $("timerDlg").close(); startTimer(tSet.mode); };
+$("tPlay").onclick = () => {
+  if (!timer) return;
+  unlockAudio();
+  if (timer.running) { timer.acc = tElapsed(); timer.running = false; }
+  else { if (timerView().key === "end") { timer.acc = 0; timer.lastKey = null; } timer.startAt = Date.now(); timer.running = true; }
+  timerTick();
+};
+$("tReset").onclick = () => { if (!timer) return; timer.acc = 0; timer.startAt = Date.now(); timer.lastKey = null; timer.lastLeft = null; timerTick(); };
+$("tClose").onclick = closeTimer;
 
 function setStatus(t) { $("status").textContent = t; }
 
