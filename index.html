@@ -273,6 +273,12 @@
 </div>
 
 <script>
+// エラーが起きたら画面上の黄色い欄に表示する（原因調べ用）
+(function(){var shown=0;function show(m){if(shown++>3)return;var go=function(){var w=document.getElementById("warn");if(!w)return setTimeout(go,50);w.style.display="block";w.innerHTML+=(w.innerHTML?"<br>":"")+"⚠ エラー: "+String(m).replace(/</g,"&lt;");};go();}
+window.addEventListener("error",function(e){show((e.message||e)+(e.lineno?" (行 "+e.lineno+")":""));});
+window.addEventListener("unhandledrejection",function(e){var r=e.reason;show("(async) "+(r&&r.message?r.message:r));});})();
+</script>
+<script>
 "use strict";
 const HR_SERVICE = "heart_rate";
 const HR_MEASUREMENT = "heart_rate_measurement";
