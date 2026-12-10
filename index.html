@@ -1247,9 +1247,9 @@ function timerTick() {
   if (!timer.running) return;
   if (v.key !== timer.lastKey) {          // 切り替わり・終了
     if (timer.lastKey !== null) {
-      if (v.key === "end") { beep(1047, 0.6); flash(); }
-      else if (v.cls === "work") { beep(1047, 0.35); flash(); }
-      else if (v.cls === "rest") { beep(660, 0.18, 2); flash(); }
+      if (v.key === "end") { beep(1047, 1.5); flash(); }
+      else if (v.cls === "work") { beep(1047, 0.8); flash(); }
+      else if (v.cls === "rest") { beep(660, 0.5, 2); flash(); }
     }
     timer.lastKey = v.key;
     if (v.key === "end") { timer.acc = tElapsed(); timer.running = false; timerTick(); return; }
@@ -1262,7 +1262,7 @@ function startTimer(mode) {
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
   if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets, people: tSet.people });
-  if (mode !== "sw") beep(1047, 0.2);
+  if (mode !== "sw") beep(1047, 0.8);
   timerTick(); layoutGrid();
 }
 function closeTimer() { timer = null; $("tbar").className = ""; $("pkTimer").hidden = true; layoutGrid(); }
