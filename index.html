@@ -880,6 +880,11 @@ function tick() {
       $("pkInfo").textContent = `記録中 ・ 測定中 ${live} / ${athletes.size}人`;
     }
     if (r.t.length % 10 === 0) db.put(r).catch(() => {});   // 10秒ごとに保存（途中で落ちても残る）
+  } else if (pocketOn && !recording) {
+    const d = new Date(now);
+    $("pkTime").textContent = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const live = [...athletes.values()].filter((a) => a.connected && now - a.last <= 5000).length;
+    $("pkInfo").textContent = `記録していません ・ 測定中 ${live} / ${athletes.size}人`;
   }
 }
 
@@ -1095,7 +1100,6 @@ function drawChart(c, s, opts, cursor = -1) {
 let pocketOn = false;
 function enterPocket() {
   if (!athletes.size) { toast("先に心拍計をつないでください"); return; }
-  if (!recording) { toggleRec(); toast("記録を開始しました"); }
   pocketOn = true;
   $("pocket").hidden = false;
   keepAwake();
@@ -1103,7 +1107,7 @@ function enterPocket() {
 function exitPocket() {
   pocketOn = false; $("pocket").hidden = true;
   for (const a of athletes.values()) { updateTile(a); drawSpark(a); }
-  toast("ポケットモードを解除しました（記録は続いています）");
+  toast(recording ? "ポケットモードを解除しました（記録は続いています）" : "ポケットモードを解除しました");
 }
 (() => {
   const pk = $("pocket"); let timer = 0, t0 = 0, raf = 0;
