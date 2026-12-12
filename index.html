@@ -172,6 +172,29 @@
   .sess .go { margin-left: auto; color: #ff8fb1; font-size: 22px; font-weight: 800; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   .chip { background: #fff0f4; color: #e2577f; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 700; }
+  /* ---- 練習メモ ---- */
+  .rvTools { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .rvTools button { flex: 1; min-width: 140px; }
+  .sess .memo1 { font-size: 14px; margin-top: 4px; color: var(--text); overflow: hidden; text-overflow: ellipsis;
+                 display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .sess > div:first-child { min-width: 0; flex: 1; }
+  .memoCard .secTitle { margin: 0 0 8px; font-weight: 800; color: #e2577f; display: flex; align-items: center; gap: 8px; }
+  .memoCard textarea { width: 100%; box-sizing: border-box; min-height: 110px; border: 2px solid var(--line); border-radius: 14px;
+                       padding: 10px 12px; font: 16px/1.6 var(--font); color: var(--text); background: #fffafc; resize: vertical; }
+  .memoCard input[type=date] { font: 16px var(--font); border: 2px solid var(--line); border-radius: 10px; padding: 4px 8px; background: #fffafc; }
+  .memoSaved { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 10px; }
+  .photos .ph { position: relative; aspect-ratio: 1; border-radius: 12px; background: #f6f0f3 center/cover no-repeat; cursor: pointer; }
+  .photos .ph button { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; padding: 0; font-size: 13px;
+                       background: rgba(74,59,71,.7); color: #fff; box-shadow: none; }
+  .photos .addPh { aspect-ratio: 1; border-radius: 12px; border: 2px dashed #ffb3c8; background: #fff7f9; color: #e2577f;
+                   font-weight: 800; font-size: 14px; display: grid; place-items: center; text-align: center; cursor: pointer; }
+  #phView { position: fixed; inset: 0; z-index: 40; background: rgba(20,12,18,.94); overflow: auto; -webkit-overflow-scrolling: touch; }
+  #phView[hidden] { display: none; }
+  #phView img { display: block; width: 100%; height: auto; margin: auto; }
+  #phView.big img { width: 220%; max-width: none; }
+  #phView .phBar { position: sticky; top: 0; display: flex; gap: 8px; justify-content: flex-end; padding: 10px 12px;
+                   padding-top: max(10px, env(safe-area-inset-top)); }
   .rvEmpty { text-align: center; color: var(--muted); padding: 60px 10px; line-height: 2; }
   .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
   .people .card { margin: 0; }
@@ -335,6 +358,14 @@
   </div>
   <div class="rvBody" id="rvBody"></div>
 </div>
+
+<!-- 写真を大きく見る -->
+<div id="phView" hidden>
+  <div class="phBar"><button id="phZoom">🔍 拡大</button><button id="phClose">✕ 閉じる</button></div>
+  <img id="phImg" alt="">
+</div>
+<input type="file" id="phInput" accept="image/*" multiple hidden>
+<input type="file" id="bkInput" accept=".json,application/json" hidden>
 
 <!-- ポケットモード：真っ暗＋タッチ無効。長押しで解除 -->
 <div id="pocket" hidden>
@@ -985,7 +1016,7 @@ async function toggleRec() {
     if (NATIVE) native({ cmd: "recStop" });
     btn.classList.remove("rec"); btn.textContent = "● 記録開始";
     if (r.t.length < 3) { db.del(r.id).catch(() => {}); toast("記録が短すぎたので保存しませんでした"); return; }
-    try { await db.put(r); toast("記録を保存しました 📖「きろく」から見られます"); }
+    try { await db.put(r); toast("記録を保存しました 📖「きろく」で練習メモや写真も残せます"); }
     catch { toast("保存に失敗しました。CSVで保存してください"); }
   }
 }
@@ -1033,17 +1064,30 @@ async function openHistory() {
   let list = [];
   try { list = (await db.all()).sort((x, y) => y.start - x.start); } catch {}
   if (recording) list = list.filter((s) => s.id !== recording.id);
+  const tools = `<div class="rvTools"><button class="primary" id="memoNew">＋ 練習メモだけ書く</button>
+    <button id="bkOut">💾 バックアップ</button><button id="bkIn">📂 バックアップから戻す</button></div>`;
+  const bindTools = () => {
+    $("memoNew").onclick = newMemoOnly;
+    $("bkOut").onclick = () => exportBackup();
+    $("bkIn").onclick = () => { $("bkInput").value = ""; $("bkInput").click(); };
+  };
   if (!list.length) {
-    body.innerHTML = `<div class="rvEmpty"><span style="font-size:48px">📖</span><br>まだ記録がありません。<br>「● 記録開始」か「🌙 ポケット」で記録すると、ここに残ります。</div>`;
+    body.innerHTML = tools + `<div class="rvEmpty"><span style="font-size:48px">📖</span><br>まだ記録がありません。<br>「● 記録開始」か「🌙 ポケット」で記録すると、ここに残ります。<br>心拍計なしで「＋ 練習メモだけ書く」もできます。</div>`;
+    bindTools();
     return;
   }
-  body.innerHTML = list.map((s) => {
-    const names = Object.values(s.people).map((p) => `<span class="chip">${escH(p.name)}</span>`).join("");
+  body.innerHTML = tools + list.map((s) => {
+    const names = Object.values(s.people || {}).map((p) => `<span class="chip">${escH(p.name)}</span>`).join("");
+    const memo1 = (s.memo || "").trim().split("\n").filter(Boolean).slice(0, 2).join(" / ");
+    const nPh = (s.photos || []).length;
+    const sub = s.memoOnly ? "📝 練習メモ" : `${fmtDur((s.end - s.start) / 1000)} ・ ${Object.keys(s.hr).length}人`;
     return `<div class="card sess" data-id="${s.id}">
-      <div><div class="date">${fmtDate(s.start)}</div>
-      <div class="sub">${fmtDur((s.end - s.start) / 1000)} ・ ${Object.keys(s.hr).length}人</div>
+      <div><div class="date">${s.memoOnly ? fmtDay(s.start) : fmtDate(s.start)}</div>
+      <div class="sub">${sub}${nPh ? ` ・ 📷${nPh}枚` : ""}</div>
+      ${memo1 ? `<div class="memo1">${escH(memo1)}</div>` : ""}
       <div class="chips">${names}</div></div><div class="go">›</div></div>`;
   }).join("");
+  bindTools();
   body.querySelectorAll(".sess").forEach((el) => {
     el.onclick = () => openSession(list.find((s) => s.id === +el.dataset.id));
   });
@@ -1063,10 +1107,142 @@ function personStats(s, k) {
            peakZone: zoneOf(max, maxHr) };
 }
 
+// ---- 練習メモ・写真・バックアップ ----
+function fmtDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日(${"日月火水木金土"[d.getDay()]})`;
+}
+function ymd(ms) { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+
+function newMemoOnly() {
+  const now = Date.now();
+  const s = { id: now, start: now, end: now, t: [], hr: {}, people: {}, memoOnly: true, memo: "", photos: [] };
+  openSession(s);
+  setTimeout(() => { const ta = document.querySelector("#memoText"); ta && ta.focus(); }, 50);
+}
+
+function memoCardHTML(s) {
+  const dateRow = s.memoOnly
+    ? `<div style="margin-bottom:8px">日付 <input type="date" id="memoDate" value="${ymd(s.start)}"></div>` : "";
+  return `<div class="card memoCard">
+    <div class="secTitle">📝 練習メモ<span class="memoSaved" id="memoSaved"></span></div>
+    ${dateRow}
+    <textarea id="memoText" placeholder="今日やったこと（例：フットワーク20分、ドライブ、ノック、ゲーム練習）">${escH(s.memo || "")}</textarea>
+    <div class="photos" id="memoPhotos"></div>
+  </div>`;
+}
+
+function bindMemo(s) {
+  s.photos = s.photos || [];
+  let saved = !s.memoOnly;   // メモだけの記録は、何か書くまで保存しない
+  let timer = null;
+  const mark = (t) => { const el = $("memoSaved"); if (el) el.textContent = t; };
+  const save = async () => {
+    clearTimeout(timer); timer = null;
+    if (s.memoOnly && !saved && !(s.memo || "").trim() && !s.photos.length) return;
+    try { await db.put(s); saved = true; mark("保存しました ✓"); }
+    catch (e) { mark("保存できませんでした"); toast("保存に失敗しました：" + (e && e.message || e)); }
+  };
+  const ta = $("memoText");
+  ta.oninput = () => { s.memo = ta.value; mark("…"); clearTimeout(timer); timer = setTimeout(save, 700); };
+  ta.onblur = () => { if (timer) save(); };
+  const dt = $("memoDate");
+  if (dt) dt.onchange = () => {
+    if (!dt.value) return;
+    const [y, m, d] = dt.value.split("-").map(Number);
+    const old = new Date(s.start);
+    s.start = s.end = new Date(y, m - 1, d, old.getHours(), old.getMinutes()).getTime();
+    $("rvTitle").textContent = fmtDay(s.start);
+    save();
+  };
+  const drawPhotos = () => {
+    const box = $("memoPhotos");
+    box.innerHTML = s.photos.map((src, i) => `<div class="ph" data-i="${i}" style="background-image:url('${src}')"><button data-del="${i}">✕</button></div>`).join("") +
+      `<div class="addPh" id="addPh">📷<br>写真を追加</div>`;
+    box.querySelectorAll(".ph").forEach((el) => { el.onclick = () => showPhoto(s.photos[+el.dataset.i]); });
+    box.querySelectorAll("[data-del]").forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        if (!confirm("この写真を消しますか？")) return;
+        s.photos.splice(+b.dataset.del, 1); drawPhotos(); save();
+      };
+    });
+    $("addPh").onclick = () => { $("phInput").value = ""; $("phInput").click(); };
+  };
+  $("phInput").onchange = async () => {
+    const files = [...$("phInput").files];
+    if (!files.length) return;
+    mark("写真を読み込み中…");
+    for (const f of files) {
+      try { s.photos.push(await shrinkPhoto(f)); }
+      catch (e) { toast("写真を読み込めませんでした"); }
+    }
+    drawPhotos(); save();
+  };
+  drawPhotos();
+  // 戻るとき、書きかけを確実に保存
+  $("rvBack").onclick = async () => { if (timer) await save(); openHistory(); };
+}
+
+// ホワイトボードの字が読める大きさ（長い辺1600px）に縮めてJPEGで保存
+function shrinkPhoto(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const MAX = 1600, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("image")); };
+    img.src = url;
+  });
+}
+
+function showPhoto(src) {
+  const v = $("phView");
+  $("phImg").src = src; v.classList.remove("big"); $("phZoom").textContent = "🔍 拡大";
+  v.hidden = false; v.scrollTop = 0;
+  $("phZoom").onclick = () => { const b = v.classList.toggle("big"); $("phZoom").textContent = b ? "🔍 元に戻す" : "🔍 拡大"; };
+  $("phClose").onclick = () => { v.hidden = true; $("phImg").src = ""; };
+}
+
+async function exportBackup() {
+  let list = [];
+  try { list = await db.all(); } catch {}
+  if (recording) list = list.filter((x) => x.id !== recording.id);
+  if (!list.length) { toast("まだ記録がありません"); return; }
+  const text = JSON.stringify({ app: "hr-team-monitor", version: 1, exported: Date.now(), sessions: list });
+  const d = new Date();
+  const fname = `practice_backup_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.json`;
+  if (NATIVE) { native({ cmd: "share", text, filename: fname }); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  a.download = fname; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  toast(`${list.length}件の記録を書き出しました`);
+}
+
+async function importBackup(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    const list = Array.isArray(data) ? data : data.sessions;
+    if (!Array.isArray(list)) throw new Error("形式がちがいます");
+    let n = 0;
+    for (const x of list) { if (x && x.id && x.start) { await db.put(x); n++; } }
+    toast(`${n}件の記録を戻しました`);
+    openHistory();
+  } catch (e) { toast("バックアップを読み込めませんでした：" + (e && e.message || e)); }
+}
+$("bkInput").onchange = () => { const f = $("bkInput").files[0]; if (f) importBackup(f); };
+
 function openSession(s) {
-  $("rvTitle").textContent = fmtDate(s.start);
+  $("rvTitle").textContent = s.memoOnly ? fmtDay(s.start) : fmtDate(s.start);
   $("rvBack").onclick = openHistory;
-  $("rvCsv").hidden = $("rvDel").hidden = false;
+  $("rvCsv").hidden = !!s.memoOnly; $("rvDel").hidden = false;
   $("rvCsv").onclick = () => exportCsv(s);
   $("rvDel").onclick = async () => {
     if (!confirm("この記録を削除しますか？")) return;
@@ -1074,7 +1250,7 @@ function openSession(s) {
   };
   const keys = Object.keys(s.hr).filter((k) => s.hr[k].some((v) => v));
   const dur = (s.end - s.start) / 1000;
-  let html = `<div class="card"><div class="sub" style="color:var(--muted);font-size:13px">
+  let html = memoCardHTML(s) + `<div class="card"><div class="sub" style="color:var(--muted);font-size:13px">
       ${fmtDate(s.start)} 〜 ${new Date(s.end).getHours()}:${pad2(new Date(s.end).getMinutes())}（${fmtDur(dur)}）</div>`;
   if (keys.length > 1) {
     html += `<div class="secTitle" style="margin-left:0">みんなの心拍</div>
@@ -1104,8 +1280,9 @@ function openSession(s) {
     </div>`;
   });
   html += `</div>`;
-  if (!keys.length) html = `<div class="rvEmpty">この記録には心拍データがありません。</div>`;
+  if (!keys.length) html = memoCardHTML(s) + (s.memoOnly ? "" : `<div class="rvEmpty">この記録には心拍データがありません。</div>`);
   $("rvBody").innerHTML = html;
+  bindMemo(s);
   $("rvBody").scrollTop = 0;
   $("rvBody").querySelectorAll("canvas").forEach((c) => {
     const opts = c.dataset.team ? { team: keys } : { key: c.dataset.key };
