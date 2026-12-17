@@ -1,0 +1,90 @@
+# iPhoneアプリを署名して TestFlight に送る（Apple Developer Program 加入後に使う）
+# 必要な GitHub Secrets（Settings → Secrets and variables → Actions）:
+#   APPLE_TEAM_ID   … Apple Developer の「チームID」（10文字）
+#   ASC_KEY_ID      … App Store Connect API キーの「キーID」
+#   ASC_ISSUER_ID   … App Store Connect API の「Issuer ID」
+#   ASC_KEY_P8      … ダウンロードした AuthKey_XXXX.p8 の中身（テキストまるごと）
+# キーの役割は「Admin」（署名用の証明書を Apple 側で作るため）。
+# Secrets が無いあいだは何もせずに終わる。
+name: TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths: ["index.html", "ios/**", ".github/workflows/testflight.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: testflight
+  cancel-in-progress: true
+
+jobs:
+  upload:
+    runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
+    timeout-minutes: 40
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - name: Check secrets
+        id: check
+        run: |
+          if [ -z "$APPLE_TEAM_ID" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ]; then
+            echo "TestFlight 用のキーがまだ無いので、何もせずに終わります。"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - name: Prepare project
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          brew install xcodegen
+          mkdir -p ios/www && cp index.html ios/www/index.html
+          cd ios && xcodegen generate
+          # ビルド番号は毎回増やす（TestFlight は同じ番号を受け付けない）
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
+          mkdir -p ~/private_keys
+          printf '%s\n' "$ASC_KEY_P8" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Archive (signed)
+        if: steps.check.outputs.ready == 'true'
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project HRTeam.xcodeproj -scheme HRTeam -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/HRTeam.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
+            CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            archive | tail -n 80
+
+      - name: Upload to TestFlight
+        if: steps.check.outputs.ready == 'true'
+        working-directory: ios
+        run: |
+          set -o pipefail
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build/HRTeam.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -n 60
