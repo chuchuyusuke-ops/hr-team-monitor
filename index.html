@@ -1543,13 +1543,20 @@ function openTimer() {
   selectTimerMode(tSet.mode); $("timerDlg").showModal();
 }
 function readTimerForm() {
-  const n = (id, d, lo, hi) => { const v = parseInt($(id).value, 10); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  // 空欄は「0」として扱う（0 にできない欄は一番小さい値）。前は空欄だと最初の値（3分・30秒など）に戻っていた
+  const n = (id, d, lo, hi) => { const raw = $(id).value.trim(); if (raw === "") return lo;
+    const v = parseInt(raw, 10); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
   tSet.cdMin = n("cdMin", 3, 0, 180); tSet.cdSec = n("cdSec", 0, 0, 59);
   if (tSet.cdMin * 60 + tSet.cdSec === 0) tSet.cdSec = 10;
   tSet.work = n("ivWork", 30, 1, 3600); tSet.rest = n("ivRest", 30, 0, 3600); tSet.sets = n("ivSets", 8, 1, 99);
   try { localStorage.setItem(TIMER_KEY, JSON.stringify(tSet)); } catch {}
 }
 $("timerBtn").onclick = openTimer;
+// 数字の欄：さわったら中身を全部選ぶ（そのまま打てば上書きできる）、iPhone では数字キーボードを出す
+document.querySelectorAll('input[type="number"]').forEach((el) => {
+  el.setAttribute("inputmode", "numeric");
+  el.addEventListener("focus", () => setTimeout(() => { try { el.select(); } catch {} }, 0));
+});
 document.querySelectorAll("#timerDlg .tTabs button").forEach((b) => (b.onclick = () => selectTimerMode(b.dataset.m)));
 document.querySelectorAll("#timerDlg .tPresets button").forEach((b) => (b.onclick = () => {
   $("cdMin").value = b.dataset.min; $("cdSec").value = 0; readTimerForm(); $("timerDlg").close(); startTimer("cd");
