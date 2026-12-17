@@ -1414,7 +1414,7 @@ function speak(text) {
     if (!window.speechSynthesis) return;
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = "ja-JP"; u.rate = 1.05; u.volume = 1;
+    u.lang = "ja-JP"; u.rate = 1.05; u.volume = 1; u.pitch = 1.5;   // pitch: 1 がふつう、2 が一番高い
     const v = speechSynthesis.getVoices().find((x) => x.lang && x.lang.replace("_", "-").startsWith("ja"));
     if (v) u.voice = v;
     speechSynthesis.speak(u);
