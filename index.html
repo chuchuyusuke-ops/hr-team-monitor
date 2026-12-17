@@ -1403,6 +1403,22 @@ function unlockAudio() {
     if (audioCtx.state === "suspended") audioCtx.resume();
     beep(0, 0.01);
   } catch {}
+  try {   // 読み上げも最初のタップで使えるようにしておく（iPhone は無音で一度しゃべらせる必要がある）
+    if (window.speechSynthesis && !speakReady) { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); speakReady = true; }
+  } catch {}
+}
+// 声で読み上げる（「5秒」など）
+let speakReady = false;
+function speak(text) {
+  try {
+    if (!window.speechSynthesis) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ja-JP"; u.rate = 1.05; u.volume = 1;
+    const v = speechSynthesis.getVoices().find((x) => x.lang && x.lang.replace("_", "-").startsWith("ja"));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  } catch {}
 }
 function beep(freq = 880, dur = 0.15, times = 1) {
   if (!audioCtx) return;
@@ -1494,7 +1510,8 @@ function timerTick() {
     }
     timer.lastKey = v.key;
     if (v.key === "end") { timer.acc = tElapsed(); timer.running = false; timerTick(); return; }
-  } else if (v.left && v.left <= 3 && v.left !== timer.lastLeft) beep(880, 0.08);   // 残り3・2・1秒
+  } else if (v.left === 5 && v.left !== timer.lastLeft) speak("5秒");   // 残り5秒を声で
+  else if (v.left && v.left <= 3 && v.left !== timer.lastLeft) beep(880, 0.08);   // 残り3・2・1秒
   timer.lastLeft = v.left;
 }
 setInterval(timerTick, 200);
