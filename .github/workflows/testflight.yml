@@ -5,6 +5,8 @@
 #   ASC_ISSUER_ID   … App Store Connect API の「Issuer ID」
 #   ASC_KEY_P8      … ダウンロードした AuthKey_XXXX.p8 の中身（テキストまるごと）
 # キーの役割は「Admin」（署名用の証明書を Apple 側で作るため）。
+# 署名は書き出し（export）のときだけ行う（Apple のクラウド署名）。毎回ちがう Mac で開発用証明書を作ると
+# 「秘密鍵がない」エラーになるため、archive は署名なしで作る。
 # Secrets が無いあいだは何もせずに終わる。
 name: TestFlight
 
@@ -99,7 +101,7 @@ jobs:
               print("register device:", st, [e.get("detail") for e in js.get("errors", [])])
           PY
 
-      - name: Archive (signed)
+      - name: Archive (unsigned; signed at export with Apple's cloud certificate)
         if: steps.check.outputs.ready == 'true'
         working-directory: ios
         run: |
@@ -112,8 +114,8 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
-            CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             archive | tail -n 80
 
       - name: Upload to TestFlight
