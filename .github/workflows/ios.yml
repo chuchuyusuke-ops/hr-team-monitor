@@ -43,6 +43,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build | tail -n 80
 
+      - name: Check the app contains the privacy manifest and pages
+        working-directory: ios
+        run: |
+          APP=build/Build/Products/Release-iphoneos/HRTeam.app
+          for f in PrivacyInfo.xcprivacy www/index.html www/privacy.html www/support.html; do
+            test -f "$APP/$f" && echo "ok: $f" || { echo "missing: $f"; exit 1; }
+          done
+
       - name: Package .ipa
         working-directory: ios
         run: |
