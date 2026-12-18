@@ -11,6 +11,8 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: PrivacyInfo.xcprivacy   # プライバシーマニフェスト（App Store の要件）
+        buildPhase: resources
       - path: www
         type: folder
         buildPhase: resources

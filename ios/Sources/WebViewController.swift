@@ -5,17 +5,19 @@ import WebKit
 /// （file:// で開くと保存機能が不安定なため、独自のアドレスで開く）
 final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, let root = Bundle.main.resourceURL?.appendingPathComponent("www") else {
+        guard let url = task.request.url, url.host == WebViewController.appHost,
+              let root = Bundle.main.resourceURL?.appendingPathComponent("www").standardizedFileURL else {
             task.didFailWithError(NSError(domain: "HRTeam", code: 400)); return
         }
         var path = url.path
         if path.isEmpty || path == "/" { path = "/index.html" }
-        let file = root.appendingPathComponent(String(path.dropFirst()))
-        guard file.path.hasPrefix(root.path), let data = try? Data(contentsOf: file) else {
+        // www フォルダの外（../ など）は読ませない
+        let file = root.appendingPathComponent(String(path.dropFirst())).standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/"), let data = try? Data(contentsOf: file) else {
             task.didFailWithError(NSError(domain: "HRTeam", code: 404)); return
         }
         let types = ["html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8",
-                     "css": "text/css; charset=utf-8", "png": "image/png", "svg": "image/svg+xml"]
+                     "css": "text/css; charset=utf-8", "png": "image/png", "svg": "image/svg+xml", "json": "application/json"]
         let mime = types[file.pathExtension.lowercased()] ?? "application/octet-stream"
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": mime, "Content-Length": "\(data.count)"])!
@@ -28,7 +30,9 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 /// 画面（HTML）と iPhone 側（Bluetooth・記録・共有）をつなぐ
-final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDelegate, HeartRateEvents {
+final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, HeartRateEvents {
+    static let appScheme = "hrapp"
+    static let appHost = "localhost"
     private var webView: WKWebView!
     private let heartRate = HeartRateManager()
 
@@ -42,11 +46,15 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = self
+        webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 1.0, green: 0.965, blue: 0.945, alpha: 1)
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never   // 余白はページ側（safe-area）で調整
+        #if DEBUG
+        // Safari の「Web インスペクタ」で中を見られるのは開発用ビルドだけ（配布版では無効）
         if #available(iOS 16.4, *) { webView.isInspectable = true }
+        #endif
         view = webView
         heartRate.events = self
     }
@@ -63,7 +71,15 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 
     // MARK: - 画面 → iPhone
 
+    /// アプリに同梱した画面（hrapp://localhost のいちばん外側のページ）から来たものか
+    private func isTrusted(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        return frame.isMainFrame && origin.protocol == Self.appScheme && origin.host == Self.appHost
+            && webView.url?.scheme == Self.appScheme && webView.url?.host == Self.appHost
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard isTrusted(message.frameInfo) else { return }
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         switch cmd {
         case "sync": heartRate.sync()
@@ -91,6 +107,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
             guard let self = self else { return }
             // 画面を消している間は送らない（記録は HeartRateManager がためている）
             if UIApplication.shared.applicationState == .background { return }
+            // 同梱の画面を表示しているときだけ渡す
+            guard let url = self.webView.url, self.isAppURL(url) else { return }
             guard JSONSerialization.isValidJSONObject(event),
                   let data = try? JSONSerialization.data(withJSONObject: event),
                   let json = String(data: data, encoding: .utf8) else { return }
@@ -112,6 +130,33 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
             pop.permittedArrowDirections = []
         }
         present(sheet, animated: true)
+    }
+
+    // MARK: - ページの移動は同梱の画面だけ。外のサイト（https）は Safari で開く
+
+    private func isAppURL(_ url: URL) -> Bool { url.scheme == Self.appScheme && url.host == Self.appHost }
+
+    private func openOutside(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" || scheme == "mailto" else { return }
+        UIApplication.shared.open(url)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if isAppURL(url) || url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" {
+            decisionHandler(.allow); return
+        }
+        // リンクを押したときだけ外に出す（勝手な移動はしない）
+        if action.navigationType == .linkActivated { openOutside(url) }
+        decisionHandler(.cancel)
+    }
+
+    // target="_blank" のリンク（サポートページの GitHub など）
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, !isAppURL(url) { openOutside(url) }
+        return nil
     }
 
     // MARK: - alert() / confirm() を iPhone のダイアログで出す

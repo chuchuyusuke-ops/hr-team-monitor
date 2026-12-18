@@ -5,7 +5,7 @@ name: iOS app
 on:
   push:
     branches: [main]
-    paths: ["index.html", "ios/**", ".github/workflows/ios.yml"]
+    paths: ["index.html", "privacy.html", "support.html", "favicon.png", "ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
       - name: Copy the web app into the iOS project
         run: |
           mkdir -p ios/www
-          cp index.html ios/www/index.html
+          cp index.html privacy.html support.html favicon.png ios/www/
 
       - name: Generate Xcode project
         working-directory: ios
@@ -57,6 +57,7 @@ jobs:
           path: ios/HRTeam.ipa
 
       - name: Publish to the "ios-latest" release
+        if: github.ref == 'refs/heads/main'   # 作業ブランチではビルドの確認だけ（配布しない）
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

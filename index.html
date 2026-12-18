@@ -162,6 +162,13 @@
   #review { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column;
             background-image: radial-gradient(#ffe1e8 1.2px, transparent 1.2px); background-size: 22px 22px; }
   #review[hidden] { display: none; }
+  .legend a.about { color: #e2577f; font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  #aboutDlg p { font-size: 13px; line-height: 1.7; margin: 8px 0; }
+  #aboutDlg .note { background: #fff3c6; border-radius: 12px; padding: 10px 12px; }
+  #docView { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column;
+             padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+  #docView[hidden] { display: none; }
+  #docView iframe { flex: 1; width: 100%; border: 0; background: #fff7f9; }
   .rvHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); flex: none; }
   .rvTitle { font-weight: 800; font-size: 16px; color: #e2577f; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .rvHead button { white-space: nowrap; flex: none; }
@@ -304,14 +311,15 @@
   <span style="--c:var(--z4)">スピード 80–90%</span>
   <span style="--c:var(--z5)">全力 90%以上</span>
   <span class="hint">🟢測定中 🟡信号なし（ずれ・離れすぎ） 🔴切断（自動で再接続します）</span>
-  <span class="hint">（％は各自の最大心拍数に対する割合。名前をタップして設定）</span>
+  <span class="hint">（％は各自の最大心拍数（推定値）に対する割合。名前をタップして設定）</span>
+  <a class="about" id="aboutLink" role="button">ⓘ このアプリについて</a>
 </div>
 
 <dialog id="editDlg">
   <form method="dialog">
     <div style="font-weight:600">選手の設定</div>
     <label>名前</label><input id="fName">
-    <label>最大心拍数（空欄なら 220 − 年齢）</label><input id="fMax" type="number" min="100" max="240">
+    <label>最大心拍数（空欄なら 220 − 年齢 で推定。わかる人は実測値を）</label><input id="fMax" type="number" min="100" max="240">
     <label>年齢</label><input id="fAge" type="number" min="5" max="100">
     <label>写真（タイルの背景になります・この端末の中だけに保存）</label>
     <div class="photoRow">
@@ -360,6 +368,26 @@
 </dialog>
 
 <!-- 記録を見返す画面 -->
+<dialog id="aboutDlg">
+  <div style="font-weight:800;color:#e2577f">ⓘ Heartレートモニターについて</div>
+  <p class="note"><b>医療機器ではありません。</b>病気の診断・治療・予防には使えません。体調に不安があるときは、運動をやめて医師に相談してください。</p>
+  <p><b>最大心拍数と運動の強さ（ゾーン）は推定値です。</b>最大心拍数を入れないときは「220 − 年齢」で計算しますが、実際の値は人によって大きくちがいます。表示は練習の目安としてお使いください。</p>
+  <p>心拍数・選手の情報・写真・記録は、この端末の中だけに保存します。開発者や第三者に送ることはありません。</p>
+  <div class="row" style="flex-wrap:wrap">
+    <button type="button" data-doc="privacy.html">プライバシーポリシー</button>
+    <button type="button" data-doc="support.html">サポート・使い方</button>
+    <button type="button" id="aboutClose" class="primary" autofocus>閉じる</button>
+  </div>
+</dialog>
+
+<div id="docView" hidden>
+  <div class="rvHead">
+    <button id="docBack">← もどる</button>
+    <div class="rvTitle" id="docTitle"></div>
+  </div>
+  <iframe id="docFrame" title="説明ページ"></iframe>
+</div>
+
 <div id="review" hidden>
   <div class="rvHead">
     <button id="rvBack">← もどる</button>
@@ -968,6 +996,7 @@ const db = (() => {
     put: (s) => tx("readwrite", (st) => st.put(s)),
     del: (id) => tx("readwrite", (st) => st.delete(id)),
     all: () => tx("readonly", (st) => st.getAll()),
+    keys: () => tx("readonly", (st) => st.getAllKeys()),
   };
 })();
 
@@ -1237,14 +1266,78 @@ async function exportBackup() {
   toast(`${list.length}件の記録を書き出しました`);
 }
 
+// ---- バックアップから戻す：中身を1件ずつ確かめて、安全な形に作り直してから保存する ----
+// ・形がおかしい記録はとばす（壊れたファイル・手で書きかえたファイル対策）
+// ・文字はすべて文字として扱う（HTML として入りこまないよう、名前・メモは長さも制限）
+// ・写真は data:image の画像だけ受け付ける
+// ・この端末にすでにある記録（同じID）は上書きしない
+const BK_MAX_BYTES = 400 * 1024 * 1024;
+const BK_MAX_SEC = 7 * 24 * 3600;
+const BK_BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const BK_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+function cleanText(v, max) { return typeof v === "string" ? v.slice(0, max) : ""; }
+function sanitizeSession(x) {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+  const id = x.id, start = x.start;
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  if (!Number.isFinite(start) || start < Date.UTC(2000, 0, 1) || start > Date.UTC(2100, 0, 1)) return null;
+  const out = { id, start, end: start, t: [], hr: {}, people: {} };
+  if (x.memoOnly === true) out.memoOnly = true;
+  const memo = cleanText(x.memo, 20000);
+  if (memo) out.memo = memo;
+  if (Array.isArray(x.photos)) {
+    const ph = x.photos.filter((p) => typeof p === "string" && p.length < 15e6 && BK_PHOTO_RE.test(p)).slice(0, 30);
+    if (ph.length) out.photos = ph;
+  }
+  if (!out.memoOnly) {
+    const t = x.t;
+    if (!Array.isArray(t) || t.length > BK_MAX_SEC + 1) return null;
+    let prev = -1;
+    for (const v of t) {
+      if (!Number.isFinite(v) || v < prev || v > BK_MAX_SEC) return null;   // 時刻は 0 以上で、だんだん増える
+      prev = v;
+    }
+    out.t = t.slice();
+    const hr = x.hr && typeof x.hr === "object" && !Array.isArray(x.hr) ? x.hr : {};
+    const people = x.people && typeof x.people === "object" && !Array.isArray(x.people) ? x.people : {};
+    const keys = Object.keys(hr).filter((k) => !BK_BAD_KEYS.has(k) && k.length <= 200).slice(0, 50);
+    for (const k of keys) {
+      const arr = hr[k];
+      if (!Array.isArray(arr) || arr.length !== t.length) return null;     // 時刻と心拍の数がずれている＝壊れている
+      out.hr[k] = arr.map((v) => (Number.isFinite(v) && v >= 20 && v <= 300 ? Math.round(v) : null));
+      const p = people[k] && typeof people[k] === "object" ? people[k] : {};
+      const maxHr = Number(p.maxHr);
+      const chara = typeof p.chara === "string" && Object.prototype.hasOwnProperty.call(CHARA_IMG, p.chara) ? p.chara : "";
+      out.people[k] = { name: cleanText(p.name, 40).trim() || "名無し",
+                        maxHr: Number.isFinite(maxHr) && maxHr >= 100 && maxHr <= 250 ? Math.round(maxHr) : 190, chara };
+    }
+  }
+  const lastT = out.t.length ? out.t[out.t.length - 1] : 0;
+  out.end = Number.isFinite(x.end) && x.end >= start && x.end <= start + BK_MAX_SEC * 1000 ? x.end : start + lastT * 1000;
+  return out;
+}
+
 async function importBackup(file) {
   try {
-    const data = JSON.parse(await file.text());
-    const list = Array.isArray(data) ? data : data.sessions;
-    if (!Array.isArray(list)) throw new Error("形式がちがいます");
-    let n = 0;
-    for (const x of list) { if (x && x.id && x.start) { await db.put(x); n++; } }
-    toast(`${n}件の記録を戻しました`);
+    if (file.size > BK_MAX_BYTES) throw new Error("ファイルが大きすぎます");
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { throw new Error("バックアップのファイルではありません"); }
+    const list = Array.isArray(data) ? data : (data && data.app === "hr-team-monitor" ? data.sessions : null);
+    if (!Array.isArray(list)) throw new Error("このアプリのバックアップではありません");
+    const have = new Set(await db.keys());
+    if (recording) have.add(recording.id);
+    let n = 0, dup = 0, bad = 0;
+    for (const x of list) {
+      const s = sanitizeSession(x);
+      if (!s) { bad++; continue; }
+      if (have.has(s.id)) { dup++; continue; }     // すでにある記録は上書きしない
+      await db.put(s); have.add(s.id); n++;
+    }
+    if (!n && !dup) throw new Error("読み込める記録がありませんでした");
+    let msg = `${n}件の記録を戻しました`;
+    if (dup) msg += `（すでにある${dup}件はそのまま残しました）`;
+    if (bad) msg += `（読めない${bad}件はとばしました）`;
+    toast(msg);
     openHistory();
   } catch (e) { toast("バックアップを読み込めませんでした：" + (e && e.message || e)); }
 }
@@ -1584,6 +1677,17 @@ $("demoBtn").onclick = addDemo;
 $("recBtn").onclick = toggleRec;
 $("pocketBtn").onclick = enterPocket;
 $("historyBtn").onclick = openHistory;
+// ---- このアプリについて（医療目的ではないこと・プライバシーポリシー・サポート） ----
+$("aboutLink").onclick = () => $("aboutDlg").showModal();
+$("aboutClose").onclick = () => $("aboutDlg").close();
+document.querySelectorAll("#aboutDlg [data-doc]").forEach((b) => (b.onclick = () => {
+  // 同じ画面の上に重ねて開く（ページを移動しないので、測定・記録は止まらない）
+  $("aboutDlg").close();
+  $("docTitle").textContent = b.textContent;
+  $("docFrame").src = b.dataset.doc;
+  $("docView").hidden = false;
+}));
+$("docBack").onclick = () => { $("docView").hidden = true; $("docFrame").src = "about:blank"; };
 
 $("scanClose").onclick = () => $("scanDlg").close();
 // Bluefy などで navigator.bluetooth を読むだけでエラーになることがあるので、安全に調べる

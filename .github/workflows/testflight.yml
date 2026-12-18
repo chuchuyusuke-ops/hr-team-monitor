@@ -4,6 +4,7 @@
 #   ASC_KEY_ID      … App Store Connect API キーの「キーID」
 #   ASC_ISSUER_ID   … App Store Connect API の「Issuer ID」
 #   ASC_KEY_P8      … ダウンロードした AuthKey_XXXX.p8 の中身（テキストまるごと）
+#   DEVICE_UDID     … （なくてもよい）開発用に登録したい iPhone の UDID。App Store / TestFlight 向けの署名には不要
 # キーの役割は「Admin」（署名用の証明書を Apple 側で作るため）。
 # 署名は書き出し（export）のときだけ行う（Apple のクラウド署名）。毎回ちがう Mac で開発用証明書を作ると
 # 「秘密鍵がない」エラーになるため、archive は署名なしで作る。
@@ -13,7 +14,7 @@ name: TestFlight
 on:
   push:
     branches: [main]
-    paths: ["index.html", "ios/**", ".github/workflows/testflight.yml"]
+    paths: ["index.html", "privacy.html", "support.html", "favicon.png", "ios/**", ".github/workflows/testflight.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -52,7 +53,8 @@ jobs:
           if [ -z "$XC" ]; then echo "Xcode 26 以降が見つかりません"; exit 1; fi
           sudo xcode-select -s "$XC/Contents/Developer"; xcodebuild -version
           brew install xcodegen
-          mkdir -p ios/www && cp index.html ios/www/index.html
+          # アプリに入れるページ（本体・プライバシーポリシー・サポート）
+          mkdir -p ios/www && cp index.html privacy.html support.html favicon.png ios/www/
           cd ios && xcodegen generate
           # ビルド番号は毎回増やす（TestFlight は同じ番号を受け付けない）
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
@@ -69,10 +71,10 @@ jobs:
           print("key: has BEGIN marker =", "BEGIN" in raw, "/ base64 length =", len(body), "/ lines in secret =", raw.count("\n") + 1)
           PY
 
-      - name: Check the API key and register the iPhone
+      - name: Check the API key (and register an iPhone only if DEVICE_UDID is set)
         if: steps.check.outputs.ready == 'true'
         env:
-          DEVICE_UDID: "00008150-000024D83AF0401C"   # 利用者の iPhone Air（開発用の署名には登録済みの端末が1台以上いる）
+          DEVICE_UDID: ${{ secrets.DEVICE_UDID }}   # 任意。端末の識別番号はファイルに直接書かない
         run: |
           python3 -m pip install --quiet --break-system-packages pyjwt cryptography 2>/dev/null || python3 -m pip install --quiet pyjwt cryptography
           python3 - <<'PY'
@@ -93,12 +95,16 @@ jobs:
           st, js = call("GET", "/v1/bundleIds?filter[identifier]=jp.hrteammonitor.app")
           print("bundleIds:", st, [e.get("title") + ": " + e.get("detail", "") for e in js.get("errors", [])] or len(js.get("data", [])))
           if st != 200: raise SystemExit("App Store Connect API の認証に失敗しました（Issuer ID / キーID / キーの中身を確認）")
-          st, js = call("GET", "/v1/devices?limit=200")
-          udids = [d["attributes"]["udid"] for d in js.get("data", [])]
-          print("devices:", st, len(udids))
-          if os.environ["DEVICE_UDID"] not in udids:
-              st, js = call("POST", "/v1/devices", {"data": {"type": "devices", "attributes": {"name": "iPhone Air", "udid": os.environ["DEVICE_UDID"], "platform": "IOS"}}})
-              print("register device:", st, [e.get("detail") for e in js.get("errors", [])])
+          udid = os.environ.get("DEVICE_UDID", "").strip()
+          if udid:
+              st, js = call("GET", "/v1/devices?limit=200")
+              udids = [d["attributes"]["udid"] for d in js.get("data", [])]
+              print("devices:", st, len(udids))
+              if udid not in udids:
+                  st, js = call("POST", "/v1/devices", {"data": {"type": "devices", "attributes": {"name": "iPhone", "udid": udid, "platform": "IOS"}}})
+                  print("register device:", st, [e.get("detail") for e in js.get("errors", [])])
+          else:
+              print("DEVICE_UDID なし：端末登録はしない（App Store 向けの署名には不要）")
           PY
 
       - name: Archive (unsigned; signed at export with Apple's cloud certificate)
