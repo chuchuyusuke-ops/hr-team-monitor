@@ -44,6 +44,11 @@ jobs:
       - name: Prepare project
         if: steps.check.outputs.ready == 'true'
         run: |
+          # App Store Connect には Xcode 26 以降（iOS 26 SDK 以降）で作ったものしか送れない。入っている一番新しい Xcode を使う
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XC" ]; then echo "Xcode 26 以降が見つかりません"; exit 1; fi
+          sudo xcode-select -s "$XC/Contents/Developer"; xcodebuild -version
           brew install xcodegen
           mkdir -p ios/www && cp index.html ios/www/index.html
           cd ios && xcodegen generate
