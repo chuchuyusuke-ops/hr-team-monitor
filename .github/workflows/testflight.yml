@@ -23,6 +23,8 @@ concurrency:
 
 jobs:
   upload:
+    # 手動で実行したときも、main ブランチのときだけ TestFlight に送る（作業ブランチからは配布しない）
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:

@@ -36,7 +36,7 @@
   .spacer { flex: 1; }
   #toast { position: fixed; left: 50%; bottom: 40px; transform: translate(-50%, 30px); opacity: 0; pointer-events: none;
            width: max-content; max-width: 90vw; background: #4a3b47; color: #fff; padding: 12px 18px; border-radius: 18px; font-size: 14px;
-           line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,.2); transition: .35s; z-index: 10; text-align: center; }
+           line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,.2); transition: .35s; z-index: 60; text-align: center; }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
   .status { color: var(--muted); font-size: 13px; }
   #warn { display: none; flex: none; margin: 4px 12px 0; padding: 8px 14px; border-radius: 16px;
@@ -168,6 +168,11 @@
   #docView { position: fixed; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column;
              padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
   #docView[hidden] { display: none; }
+  #restoreDlg #rsBody { font-size: 14px; line-height: 1.7; margin-top: 10px; }
+  #restoreDlg .rsNum { font-weight: 700; }
+  #restoreDlg .rsErr { color: #d33a5e; }
+  #restoreDlg .rsSub { margin-top: 10px; font-weight: 700; font-size: 13px; color: var(--muted); }
+  #restoreDlg ul { margin: 4px 0 0; padding-left: 20px; font-size: 12px; max-height: 30vh; overflow-y: auto; }
   #docView iframe { flex: 1; width: 100%; border: 0; background: #fff7f9; }
   .rvHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); flex: none; }
   .rvTitle { font-weight: 800; font-size: 16px; color: #e2577f; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
@@ -319,7 +324,7 @@
   <form method="dialog">
     <div style="font-weight:600">選手の設定</div>
     <label>名前</label><input id="fName">
-    <label>最大心拍数（空欄なら 220 − 年齢 で推定。わかる人は実測値を）</label><input id="fMax" type="number" min="100" max="240">
+    <label>最大心拍数（空欄なら 220 − 年齢 で推定。年齢も空欄なら仮に 190 で計算します）</label><input id="fMax" type="number" min="100" max="240">
     <label>年齢</label><input id="fAge" type="number" min="5" max="100">
     <label>写真（タイルの背景になります・この端末の中だけに保存）</label>
     <div class="photoRow">
@@ -371,13 +376,19 @@
 <dialog id="aboutDlg">
   <div style="font-weight:800;color:#e2577f">ⓘ Heartレートモニターについて</div>
   <p class="note"><b>医療機器ではありません。</b>病気の診断・治療・予防には使えません。体調に不安があるときは、運動をやめて医師に相談してください。</p>
-  <p><b>最大心拍数と運動の強さ（ゾーン）は推定値です。</b>最大心拍数を入れないときは「220 − 年齢」で計算しますが、実際の値は人によって大きくちがいます。表示は練習の目安としてお使いください。</p>
+  <p><b>最大心拍数と運動の強さ（ゾーン）は推定値です。</b>最大心拍数を入れないときは「220 − 年齢」で計算し、年齢も入れないときは仮の値として 190 を使います。実際の値は人によって大きくちがいます。表示は練習の目安としてお使いください。</p>
   <p>心拍数・選手の情報・写真・記録は、この端末の中だけに保存します。開発者や第三者に送ることはありません。</p>
   <div class="row" style="flex-wrap:wrap">
     <button type="button" data-doc="privacy.html">プライバシーポリシー</button>
     <button type="button" data-doc="support.html">サポート・使い方</button>
     <button type="button" id="aboutClose" class="primary" autofocus>閉じる</button>
   </div>
+</dialog>
+
+<dialog id="restoreDlg">
+  <div style="font-weight:800;color:#e2577f" id="rsTitle"></div>
+  <div id="rsBody"></div>
+  <div class="row"><button type="button" class="primary" id="rsOk" autofocus>OK</button></div>
 </dialog>
 
 <div id="docView" hidden>
@@ -608,7 +619,7 @@ function renderName(a) {
   a.el.querySelector(".avatar").textContent = [...name.replace(/^デモ\s*/, "")][0] || "？";
   const photo = profiles[a.key]?.photo || "";
   a.el.classList.toggle("has-photo", !!photo);
-  const bg = photo ? `url("${photo}")` : "";
+  const bg = safeImg(photo) ? `url("${photo}")` : "";
   a.el.querySelector(".photo").style.backgroundImage = bg;
   a.el.querySelector(".avatar").style.backgroundImage = bg;
 }
@@ -762,7 +773,7 @@ const CHARA_IMG = {
 };
 function charaHTML(type, mood) {
   const z = mood === "sleep" ? -1 : +mood.slice(1);
-  const src = CHARA_IMG[type]?.[Math.min(Math.max(z, 1), 5) - 1];
+  const src = Object.prototype.hasOwnProperty.call(CHARA_IMG, type) ? CHARA_IMG[type][Math.min(Math.max(z, 1), 5) - 1] : "";
   if (!src) return "";
   let fx = "";
   if (z === -1) fx = `<span class="zzz"><i>z</i><i>z</i><i>z</i></span>`;
@@ -1062,7 +1073,7 @@ async function toggleRec() {
 }
 
 function nameOf(key) { return profiles[key]?.name || key; }
-const escH = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const escH = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
 function fmtDur(sec) {
   sec = Math.round(sec);
@@ -1116,12 +1127,14 @@ async function openHistory() {
     bindTools();
     return;
   }
-  body.innerHTML = tools + list.map((s) => {
-    const names = Object.values(s.people || {}).map((p) => `<span class="chip">${escH(p.name)}</span>`).join("");
-    const memo1 = (s.memo || "").trim().split("\n").filter(Boolean).slice(0, 2).join(" / ");
-    const nPh = (s.photos || []).length;
-    const sub = s.memoOnly ? "📝 練習メモ" : `${fmtDur((s.end - s.start) / 1000)} ・ ${Object.keys(s.hr).length}人`;
-    return `<div class="card sess" data-id="${s.id}">
+  // 以前のバージョンで保存した記録も安全に表示する（文字はすべて escH、形がちがうものは空として扱う）
+  body.innerHTML = tools + list.map((s, i) => {
+    const people = isObj(s.people) ? Object.values(s.people) : [];
+    const names = people.map((p) => `<span class="chip">${escH(isObj(p) && p.name || "名無し")}</span>`).join("");
+    const memo1 = (typeof s.memo === "string" ? s.memo : "").trim().split("\n").filter(Boolean).slice(0, 2).join(" / ");
+    const nPh = Array.isArray(s.photos) ? s.photos.length : 0;
+    const sub = s.memoOnly ? "📝 練習メモ" : `${fmtDur((s.end - s.start) / 1000)} ・ ${isObj(s.hr) ? Object.keys(s.hr).length : 0}人`;
+    return `<div class="card sess" data-i="${i}">
       <div><div class="date">${s.memoOnly ? fmtDay(s.start) : fmtDate(s.start)}</div>
       <div class="sub">${sub}${nPh ? ` ・ 📷${nPh}枚` : ""}</div>
       ${memo1 ? `<div class="memo1">${escH(memo1)}</div>` : ""}
@@ -1129,12 +1142,12 @@ async function openHistory() {
   }).join("");
   bindTools();
   body.querySelectorAll(".sess").forEach((el) => {
-    el.onclick = () => openSession(list.find((s) => s.id === +el.dataset.id));
+    el.onclick = () => openSession(list[+el.dataset.i]);
   });
 }
 
 function personStats(s, k) {
-  const arr = s.hr[k], maxHr = s.people[k]?.maxHr || 190;
+  const arr = s.hr[k], maxHr = Number(isObj(s.people) && isObj(s.people[k]) && s.people[k].maxHr) || 190;
   const zones = [0, 0, 0, 0, 0, 0];
   let sum = 0, n = 0, max = 0, min = 999;
   // 1サンプルの長さ（秒）＝次の時刻までの差（バックグラウンドで止まった分は数えない）
@@ -1167,13 +1180,13 @@ function memoCardHTML(s) {
   return `<div class="card memoCard">
     <div class="secTitle">📝 練習メモ<span class="memoSaved" id="memoSaved"></span></div>
     ${dateRow}
-    <textarea id="memoText" placeholder="今日やったこと（例：フットワーク20分、ドライブ、ノック、ゲーム練習）">${escH(s.memo || "")}</textarea>
+    <textarea id="memoText" placeholder="今日やったこと（例：フットワーク20分、ドライブ、ノック、ゲーム練習）">${escH(typeof s.memo === "string" ? s.memo : "")}</textarea>
     <div class="photos" id="memoPhotos"></div>
   </div>`;
 }
 
 function bindMemo(s) {
-  s.photos = s.photos || [];
+  s.photos = Array.isArray(s.photos) ? s.photos : [];
   let saved = !s.memoOnly;   // メモだけの記録は、何か書くまで保存しない
   let timer = null;
   const mark = (t) => { const el = $("memoSaved"); if (el) el.textContent = t; };
@@ -1197,9 +1210,11 @@ function bindMemo(s) {
   };
   const drawPhotos = () => {
     const box = $("memoPhotos");
-    box.innerHTML = s.photos.map((src, i) => `<div class="ph" data-i="${i}" style="background-image:url('${src}')"><button data-del="${i}">✕</button></div>`).join("") +
+    box.innerHTML = s.photos.map((src, i) => `<div class="ph" data-i="${i}"><button data-del="${i}">✕</button></div>`).join("") +
       `<div class="addPh" id="addPh">📷<br>写真を追加</div>`;
-    box.querySelectorAll(".ph").forEach((el) => { el.onclick = () => showPhoto(s.photos[+el.dataset.i]); });
+    // 画像は HTML に書きこまず、確かめてから style に入れる（読めない写真は空のまま。消すボタンは使える）
+    box.querySelectorAll(".ph").forEach((el) => { const src = safeImg(s.photos[+el.dataset.i]); if (src) el.style.backgroundImage = `url("${src}")`; });
+    box.querySelectorAll(".ph").forEach((el) => { el.onclick = () => { const src = safeImg(s.photos[+el.dataset.i]); if (src) showPhoto(src); }; });
     box.querySelectorAll("[data-del]").forEach((b) => {
       b.onclick = (e) => {
         e.stopPropagation();
@@ -1266,80 +1281,153 @@ async function exportBackup() {
   toast(`${list.length}件の記録を書き出しました`);
 }
 
-// ---- バックアップから戻す：中身を1件ずつ確かめて、安全な形に作り直してから保存する ----
-// ・形がおかしい記録はとばす（壊れたファイル・手で書きかえたファイル対策）
-// ・文字はすべて文字として扱う（HTML として入りこまないよう、名前・メモは長さも制限）
-// ・写真は data:image の画像だけ受け付ける
+// ---- バックアップから戻す：中身を1件ずつ確かめてから保存する ----
+// ・このアプリが書き出した形（app: "hr-team-monitor", version: 1）だけ受け付ける
+// ・正しい記録は、写真・選手・名前・メモを1つも切り捨てずに戻す
+// ・壊れた記録や、ありえない大きさの記録は「読み込めなかった記録」として理由といっしょに知らせる
+// ・時刻のずれ（端末の時計の変更など）は安全な形に直して戻し、直したことを知らせる
 // ・この端末にすでにある記録（同じID）は上書きしない
+const BK_VERSIONS = new Set([1]);
 const BK_MAX_BYTES = 400 * 1024 * 1024;
-const BK_MAX_SEC = 7 * 24 * 3600;
+const BK_MAX_SEC = 7 * 24 * 3600;                 // 1つの記録は最長7日
+const BK_LIMIT = { memo: 1e6, name: 1000, people: 500, photos: 2000, photoBytes: 30e6, key: 200 };
 const BK_BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const BK_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
-function cleanText(v, max) { return typeof v === "string" ? v.slice(0, max) : ""; }
-function sanitizeSession(x) {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+const PHOTO_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*$/;
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const safeImg = (src) => (typeof src === "string" && src.length < BK_LIMIT.photoBytes && PHOTO_RE.test(src) ? src : "");
+class BkError extends Error {}
+function bkFail(msg) { throw new BkError(msg); }
+
+// 1件の記録を確かめて、保存用の新しいオブジェクトを作る。notes には直したことを書く
+function sanitizeSession(x, notes) {
+  if (!isObj(x)) bkFail("記録の形ではありません");
   const id = x.id, start = x.start;
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
-  if (!Number.isFinite(start) || start < Date.UTC(2000, 0, 1) || start > Date.UTC(2100, 0, 1)) return null;
+  if (!Number.isSafeInteger(id) || id <= 0) bkFail("記録の番号（id）が正しくありません");
+  if (!Number.isFinite(start) || start < Date.UTC(2000, 0, 1) || start > Date.UTC(2100, 0, 1)) bkFail("開始日時が正しくありません");
   const out = { id, start, end: start, t: [], hr: {}, people: {} };
   if (x.memoOnly === true) out.memoOnly = true;
-  const memo = cleanText(x.memo, 20000);
-  if (memo) out.memo = memo;
-  if (Array.isArray(x.photos)) {
-    const ph = x.photos.filter((p) => typeof p === "string" && p.length < 15e6 && BK_PHOTO_RE.test(p)).slice(0, 30);
+  if (x.memo !== undefined && x.memo !== null) {
+    if (typeof x.memo !== "string") bkFail("練習メモの形が正しくありません");
+    if (x.memo.length > BK_LIMIT.memo) bkFail("練習メモが長すぎます");
+    if (x.memo) out.memo = x.memo;
+  }
+  if (x.photos !== undefined && x.photos !== null) {
+    if (!Array.isArray(x.photos)) bkFail("写真の形が正しくありません");
+    if (x.photos.length > BK_LIMIT.photos) bkFail(`写真が多すぎます（${x.photos.length}枚）`);
+    const ph = x.photos.filter((p) => safeImg(p));
+    if (ph.length < x.photos.length) notes.push(`画像として読めない写真 ${x.photos.length - ph.length}枚をとばしました`);
     if (ph.length) out.photos = ph;
   }
   if (!out.memoOnly) {
     const t = x.t;
-    if (!Array.isArray(t) || t.length > BK_MAX_SEC + 1) return null;
-    let prev = -1;
-    for (const v of t) {
-      if (!Number.isFinite(v) || v < prev || v > BK_MAX_SEC) return null;   // 時刻は 0 以上で、だんだん増える
-      prev = v;
-    }
-    out.t = t.slice();
-    const hr = x.hr && typeof x.hr === "object" && !Array.isArray(x.hr) ? x.hr : {};
-    const people = x.people && typeof x.people === "object" && !Array.isArray(x.people) ? x.people : {};
-    const keys = Object.keys(hr).filter((k) => !BK_BAD_KEYS.has(k) && k.length <= 200).slice(0, 50);
+    if (!Array.isArray(t)) bkFail("時刻のデータがありません");
+    if (t.length > BK_MAX_SEC + 1) bkFail("記録が長すぎます");
+    if (!t.every(Number.isFinite)) bkFail("時刻のデータが壊れています");
+    const hr = x.hr === undefined ? {} : x.hr, people = x.people === undefined ? {} : x.people;
+    if (!isObj(hr) || !isObj(people)) bkFail("心拍のデータの形が正しくありません");
+    const keys = Object.keys(hr);
+    if (keys.length > BK_LIMIT.people) bkFail(`選手が多すぎます（${keys.length}人）`);
     for (const k of keys) {
-      const arr = hr[k];
-      if (!Array.isArray(arr) || arr.length !== t.length) return null;     // 時刻と心拍の数がずれている＝壊れている
-      out.hr[k] = arr.map((v) => (Number.isFinite(v) && v >= 20 && v <= 300 ? Math.round(v) : null));
-      const p = people[k] && typeof people[k] === "object" ? people[k] : {};
+      if (BK_BAD_KEYS.has(k) || k.length > BK_LIMIT.key) bkFail("選手の識別名が正しくありません");
+      if (!Array.isArray(hr[k]) || hr[k].length !== t.length) bkFail("時刻と心拍の数が合いません");
+    }
+    // 心拍数：数でないものは「信号なし（空）」にする
+    let badBpm = 0;
+    const cols = keys.map((k) => hr[k].map((v) => {
+      if (v === null || v === undefined) return null;
+      if (Number.isFinite(v) && v >= 0 && v <= 1000) return v;
+      badBpm++; return null;
+    }));
+    if (badBpm) notes.push(`読めない心拍の値 ${badBpm}個を「信号なし」にしました`);
+    // 時刻：マイナスや逆戻り（時計の変更など）は、並べ直して 0 以上にそろえる
+    let order = t.map((_, i) => i);
+    const sorted = t.every((v, i) => i === 0 || v >= t[i - 1]);
+    if (!sorted) { order.sort((a, b) => t[a] - t[b] || a - b); notes.push("時刻の順番を並べ直しました"); }
+    const minT = t.length ? t[order[0]] : 0;          // 並べたあとの先頭がいちばん小さい
+    const shift = minT < 0 ? -minT : 0;
+    if (shift) notes.push(`マイナスの経過時間を 0 秒からにそろえました`);
+    out.t = order.map((i) => t[i] + shift);
+    if (out.t.length && out.t[out.t.length - 1] > BK_MAX_SEC) bkFail("記録が長すぎます");
+    keys.forEach((k, j) => {
+      out.hr[k] = order.map((i) => cols[j][i]);
+      const p = isObj(people[k]) ? people[k] : {};
+      const name = typeof p.name === "string" ? p.name : "";
+      if (name.length > BK_LIMIT.name) bkFail("選手の名前が長すぎます");
       const maxHr = Number(p.maxHr);
       const chara = typeof p.chara === "string" && Object.prototype.hasOwnProperty.call(CHARA_IMG, p.chara) ? p.chara : "";
-      out.people[k] = { name: cleanText(p.name, 40).trim() || "名無し",
-                        maxHr: Number.isFinite(maxHr) && maxHr >= 100 && maxHr <= 250 ? Math.round(maxHr) : 190, chara };
-    }
+      out.people[k] = { name: name || "名無し", maxHr: Number.isFinite(maxHr) && maxHr >= 60 && maxHr <= 300 ? maxHr : 190, chara };
+      if (!(Number.isFinite(maxHr) && maxHr >= 60 && maxHr <= 300)) notes.push(`最大心拍数が読めない選手を 190 にしました`);
+    });
   }
+  // 終了時刻：開始より前・記録より短い・長すぎるときは、記録の最後の時刻から直す
   const lastT = out.t.length ? out.t[out.t.length - 1] : 0;
-  out.end = Number.isFinite(x.end) && x.end >= start && x.end <= start + BK_MAX_SEC * 1000 ? x.end : start + lastT * 1000;
+  const minEnd = start + lastT * 1000;
+  if (Number.isFinite(x.end) && x.end >= minEnd && x.end <= start + BK_MAX_SEC * 1000 + 60000) out.end = x.end;
+  else {
+    out.end = out.memoOnly ? start : minEnd;
+    if (!(out.memoOnly && x.end === start)) notes.push("終了時刻を記録に合わせて直しました");
+  }
   return out;
 }
 
+// 読み込み（メモリ：ファイル1つ分の文字と、その中身を同時に持つ。
+// 処理した記録はすぐ手放して、写真の多いバックアップでも使う量がふくらみ続けないようにする）
 async function importBackup(file) {
+  const res = { ok: 0, dup: 0, bad: [], fixed: [], error: "" };
   try {
-    if (file.size > BK_MAX_BYTES) throw new Error("ファイルが大きすぎます");
+    if (file.size > BK_MAX_BYTES) bkFail(`ファイルが大きすぎます（${Math.round(file.size / 1048576)}MB・上限400MB）`);
     let data;
-    try { data = JSON.parse(await file.text()); } catch { throw new Error("バックアップのファイルではありません"); }
-    const list = Array.isArray(data) ? data : (data && data.app === "hr-team-monitor" ? data.sessions : null);
-    if (!Array.isArray(list)) throw new Error("このアプリのバックアップではありません");
+    try { data = JSON.parse(await file.text()); } catch { bkFail("バックアップのファイルではありません（JSONとして読めません）"); }
+    if (!isObj(data) || data.app !== "hr-team-monitor") bkFail("このアプリのバックアップではありません");
+    if (!BK_VERSIONS.has(data.version)) bkFail(`このバージョンのバックアップ（version: ${String(data.version).slice(0, 20)}）には対応していません。アプリを最新にしてください`);
+    const list = data.sessions;
+    if (!Array.isArray(list)) bkFail("バックアップの中に記録がありません");
+    data = null;
     const have = new Set(await db.keys());
     if (recording) have.add(recording.id);
-    let n = 0, dup = 0, bad = 0;
-    for (const x of list) {
-      const s = sanitizeSession(x);
-      if (!s) { bad++; continue; }
-      if (have.has(s.id)) { dup++; continue; }     // すでにある記録は上書きしない
-      await db.put(s); have.add(s.id); n++;
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i]; list[i] = null;
+      const label = isObj(x) && Number.isFinite(x.start) ? `${i + 1}件目（${fmtDate(x.start)}）` : `${i + 1}件目`;
+      const notes = [];
+      let s;
+      try { s = sanitizeSession(x, notes); }
+      catch (e) { res.bad.push(`${label}：${e instanceof BkError ? e.message : "読み込めませんでした"}`); continue; }
+      if (have.has(s.id)) { res.dup++; continue; }     // すでにある記録は上書きしない
+      try { await db.put(s); } catch (e) { res.bad.push(`${label}：保存できませんでした（${(e && e.name) || "エラー"}）`); continue; }
+      have.add(s.id); res.ok++;
+      if (notes.length) res.fixed.push(`${label}：${[...new Set(notes)].join("、")}`);
     }
-    if (!n && !dup) throw new Error("読み込める記録がありませんでした");
-    let msg = `${n}件の記録を戻しました`;
-    if (dup) msg += `（すでにある${dup}件はそのまま残しました）`;
-    if (bad) msg += `（読めない${bad}件はとばしました）`;
-    toast(msg);
-    openHistory();
-  } catch (e) { toast("バックアップを読み込めませんでした：" + (e && e.message || e)); }
+  } catch (e) { res.error = e instanceof BkError ? e.message : "読み込めませんでした（" + ((e && e.message) || e) + "）"; }
+  showRestoreResult(res);
+  if (res.ok) openHistory();
+}
+
+// 復元の結果は、きろく画面の上にダイアログで出す（文字は textContent で入れる）
+function showRestoreResult(res) {
+  const box = $("rsBody"); box.textContent = "";
+  const line = (text, cls) => { const d = document.createElement("div"); d.textContent = text; if (cls) d.className = cls; box.appendChild(d); return d; };
+  const list = (title, items) => {
+    if (!items.length) return;
+    line(title, "rsSub");
+    const ul = document.createElement("ul");
+    items.slice(0, 50).forEach((t) => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
+    if (items.length > 50) { const li = document.createElement("li"); li.textContent = `ほか ${items.length - 50}件`; ul.appendChild(li); }
+    box.appendChild(ul);
+  };
+  if (res.error) {
+    $("rsTitle").textContent = "バックアップを読み込めませんでした";
+    line(res.error, "rsErr");
+    line("この端末の記録は変わっていません。");
+  } else {
+    $("rsTitle").textContent = res.ok ? "バックアップから戻しました" : "戻した記録はありません";
+    line(`戻した記録：${res.ok}件`, "rsNum");
+    line(`すでにあったので、そのまま残した記録：${res.dup}件`, "rsNum");
+    line(`読み込めなかった記録：${res.bad.length}件`, "rsNum" + (res.bad.length ? " rsErr" : ""));
+    if (res.fixed.length) line(`自動で直して戻した記録：${res.fixed.length}件`, "rsNum");
+    list("読み込めなかった理由", res.bad);
+    list("自動で直したところ", res.fixed);
+  }
+  $("restoreDlg").showModal();
 }
 $("bkInput").onchange = () => { const f = $("bkInput").files[0]; if (f) importBackup(f); };
 
@@ -1352,25 +1440,29 @@ function openSession(s) {
     if (!confirm("この記録を削除しますか？")) return;
     await db.del(s.id).catch(() => {}); openHistory();
   };
-  const keys = Object.keys(s.hr).filter((k) => s.hr[k].some((v) => v));
+  if (!Array.isArray(s.t) || !isObj(s.hr)) { s.t = Array.isArray(s.t) ? s.t : []; s.hr = isObj(s.hr) ? s.hr : {}; }
+  if (!isObj(s.people)) s.people = {};
+  const keys = Object.keys(s.hr).filter((k) => Array.isArray(s.hr[k]) && s.hr[k].some((v) => v));
   const dur = (s.end - s.start) / 1000;
   let html = memoCardHTML(s) + `<div class="card"><div class="sub" style="color:var(--muted);font-size:13px">
       ${fmtDate(s.start)} 〜 ${new Date(s.end).getHours()}:${pad2(new Date(s.end).getMinutes())}（${fmtDur(dur)}）</div>`;
   if (keys.length > 1) {
     html += `<div class="secTitle" style="margin-left:0">みんなの心拍</div>
       <div class="chartWrap team"><canvas data-team="1"></canvas><div class="readout"></div></div>
-      <div class="legend2">${keys.map((k, i) => `<span style="--c:${LINE[i % LINE.length]}">${escH(s.people[k].name)}</span>`).join("")}</div>`;
+      <div class="legend2">${keys.map((k, i) => `<span style="--c:${LINE[i % LINE.length]}">${escH(isObj(s.people[k]) && s.people[k].name || "名無し")}</span>`).join("")}</div>`;
   }
   html += `</div><div class="people">`;
   keys.forEach((k, i) => {
-    const p = s.people[k], st = personStats(s, k);
-    const photo = profiles[k]?.photo;
-    const ava = photo ? `style="background-image:url('${photo}')"` : `style="background:${LINE[i % LINE.length]}"`;
+    const sp = isObj(s.people[k]) ? s.people[k] : {};
+    const p = { name: String(sp.name || "名無し"), maxHr: Number(sp.maxHr) || 190, chara: typeof sp.chara === "string" ? sp.chara : "" };
+    const st = personStats(s, k);
+    const photo = safeImg(profiles[k]?.photo);   // 写真は HTML に書かず、あとで style に入れる
+    const ava = photo ? `data-ava="${escH(k)}"` : `style="background:${LINE[i % LINE.length]}"`;
     const face = p.chara ? charaHTML(p.chara, "z" + st.peakZone) : "";
     const total = st.zones.slice(1).reduce((x, y) => x + y, 0) + st.zones[0];
     html += `<div class="card">
       <div class="pHead"><div class="pAva" ${ava}>${photo ? "" : escH([...p.name.replace(/^デモ\s*/, "")][0] || "")}</div>
-        <div class="pName">${escH(p.name)}<div style="font-size:12px;color:var(--muted);font-weight:600">最大心拍 ${p.maxHr} で計算</div></div>
+        <div class="pName">${escH(p.name)}<div style="font-size:12px;color:var(--muted);font-weight:600">最大心拍 ${escH(Math.round(p.maxHr))} で計算</div></div>
         <div class="pChara">${face}</div></div>
       <div class="stats">
         <div class="stat"><b>${st.avg}</b><span>平均 bpm</span></div>
@@ -1386,6 +1478,7 @@ function openSession(s) {
   html += `</div>`;
   if (!keys.length) html = memoCardHTML(s) + (s.memoOnly ? "" : `<div class="rvEmpty">この記録には心拍データがありません。</div>`);
   $("rvBody").innerHTML = html;
+  $("rvBody").querySelectorAll("[data-ava]").forEach((el) => { el.style.backgroundImage = `url("${safeImg(profiles[el.dataset.ava]?.photo)}")`; });
   bindMemo(s);
   $("rvBody").scrollTop = 0;
   $("rvBody").querySelectorAll("canvas").forEach((c) => {
@@ -1678,6 +1771,7 @@ $("recBtn").onclick = toggleRec;
 $("pocketBtn").onclick = enterPocket;
 $("historyBtn").onclick = openHistory;
 // ---- このアプリについて（医療目的ではないこと・プライバシーポリシー・サポート） ----
+$("rsOk").onclick = () => $("restoreDlg").close();
 $("aboutLink").onclick = () => $("aboutDlg").showModal();
 $("aboutClose").onclick = () => $("aboutDlg").close();
 document.querySelectorAll("#aboutDlg [data-doc]").forEach((b) => (b.onclick = () => {
@@ -1687,6 +1781,14 @@ document.querySelectorAll("#aboutDlg [data-doc]").forEach((b) => (b.onclick = ()
   $("docFrame").src = b.dataset.doc;
   $("docView").hidden = false;
 }));
+// 説明ページの中でリンクを押したときも、上のタイトルを今のページに合わせる
+$("docFrame").addEventListener("load", () => {
+  try {
+    const d = $("docFrame").contentDocument;
+    const t = d && (d.querySelector("h1")?.textContent || d.title);
+    if (t && !$("docView").hidden) $("docTitle").textContent = t.replace(/\s*\|.*$/, "");
+  } catch {}
+});
 $("docBack").onclick = () => { $("docView").hidden = true; $("docFrame").src = "about:blank"; };
 
 $("scanClose").onclick = () => $("scanDlg").close();
