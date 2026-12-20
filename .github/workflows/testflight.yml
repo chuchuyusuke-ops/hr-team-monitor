@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "TestFlight に送る（no にすると、署名とiCloudの設定の確認だけして送らない。作業ブランチでも動く）"
+        description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ。どちらも送らない。作業ブランチでも動く）"
         default: "yes"
 
 concurrency:
@@ -29,7 +29,7 @@ jobs:
   upload:
     # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
     # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
-    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no'
+    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status'
     runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:
@@ -37,7 +37,7 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-      UPLOAD: ${{ github.event.inputs.upload == 'no' && 'no' || 'yes' }}
+      UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status') && github.event.inputs.upload || 'yes' }}
     steps:
       - name: Check secrets
         id: check
@@ -113,6 +113,26 @@ jobs:
                   print("register device:", st, [e.get("detail") for e in js.get("errors", [])])
           else:
               print("DEVICE_UDID なし：端末登録はしない（App Store 向けの署名には不要）")
+          if os.environ.get("UPLOAD") == "status":
+              # 配布状況（人数と状態だけ。公開ログなので、メールアドレスや名前は出さない）
+              st, js = call("GET", "/v1/apps?filter[bundleId]=jp.hrteammonitor.app")
+              app = js["data"][0]["id"]
+              st, js = call("GET", f"/v1/builds?filter[app]={app}&sort=-uploadedDate&limit=6&include=buildBetaDetail,betaAppReviewSubmission")
+              inc = {(i["type"], i["id"]): i for i in js.get("included", [])}
+              for b in js.get("data", []):
+                  rel = b.get("relationships", {})
+                  d = rel.get("buildBetaDetail", {}).get("data")
+                  ext = inc.get((d["type"], d["id"]), {}).get("attributes", {}) if d else {}
+                  r = rel.get("betaAppReviewSubmission", {}).get("data")
+                  rev = inc.get((r["type"], r["id"]), {}).get("attributes", {}).get("betaReviewState") if r else None
+                  _, g = call("GET", f"/v1/builds/{b['id']}/betaGroups?fields[betaGroups]=name,isInternalGroup")
+                  _, t = call("GET", f"/v1/builds/{b['id']}/individualTesters?fields[betaTesters]=state&limit=200")
+                  groups = [("内部" if x["attributes"]["isInternalGroup"] else "外部") + ":" + x["attributes"]["name"] for x in g.get("data", [])]
+                  print(f"build {b['attributes']['version']}: 処理={b['attributes'].get('processingState')} 外部テスト={ext.get('externalBuildState')} 審査={rev} グループ={groups} 個人テスター={len(t.get('data', []))}人")
+              st, js = call("GET", f"/v1/betaTesters?filter[apps]={app}&fields[betaTesters]=state,inviteType&limit=200")
+              from collections import Counter
+              print("テスター全体:", len(js.get("data", [])), "人", dict(Counter(x["attributes"].get("state") for x in js.get("data", []))))
+              raise SystemExit(0)
           # iCloud（記録の同期）を App ID で使えるようにする（すでにオンなら何もしない）
           st, js = call("GET", "/v1/bundleIds?filter[identifier]=jp.hrteammonitor.app&include=bundleIdCapabilities")
           bid = [d for d in js.get("data", []) if d["attributes"]["identifier"] == "jp.hrteammonitor.app"]
@@ -127,7 +147,7 @@ jobs:
           PY
 
       - name: Archive (unsigned; signed at export with Apple's cloud certificate)
-        if: steps.check.outputs.ready == 'true'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status'
         working-directory: ios
         run: |
           set -o pipefail
@@ -149,7 +169,7 @@ jobs:
           codesign -d --entitlements - "$APP" | head -40
 
       - name: Upload to TestFlight
-        if: steps.check.outputs.ready == 'true'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status'
         working-directory: ios
         run: |
           set -o pipefail
