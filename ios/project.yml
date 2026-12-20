@@ -23,7 +23,7 @@ targets:
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}
-        UIBackgroundModes: [bluetooth-central]
+        UIBackgroundModes: [bluetooth-central, audio]   # audio：小窓（ピクチャ・イン・ピクチャ）に必要
         NSBluetoothAlwaysUsageDescription: 心拍計とBluetoothでつなぐために使います。
         NSCameraUsageDescription: 選手の写真を撮るために使います。
         NSPhotoLibraryUsageDescription: 選手の写真を選ぶために使います。

@@ -569,6 +569,12 @@
       記録はあなた自身の iCloud に保存され、開発者には送られません。選手の名前や写真の設定は端末ごとです。</div>
     <div class="cbState" id="cloudState" role="status"></div>
   </div>
+  <div class="cloudBox" id="pipBox" hidden>
+    <div class="cbHead"><span class="mi">🪟</span><span class="cbT">ほかのアプリを使うとき小窓で表示</span>
+      <button type="button" class="sw" id="pipBtn" role="switch" aria-checked="false" aria-label="ほかのアプリを使うとき小窓で表示"><span></span></button></div>
+    <div class="cbNote">ホームに戻ったりほかのアプリを開いたりすると、心拍とタイマーが画面のすみに小さく出ます。小窓は指で動かしたり、端に寄せてしまったりできます。
+      オンの間は、マナーモードでもタイマーの音が鳴ります。</div>
+  </div>
   <div class="secTitle" style="margin-top:16px">タイルの色（最大心拍数に対する割合）</div>
   <div class="zLegend">
     <span style="--c:#fff;--e:#d9c3cf">安静 50%未満</span>
@@ -724,6 +730,7 @@ window.__nativeHR = (ev) => {
       renderCloud(); break;
     case "cloudItem": if (cloud.on) cloudReceive(ev.name, ev.json); break;
     case "cloudItemFailed": cloud.waiting.delete(ev.name); break;
+    case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「Heartレートモニター」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
@@ -2227,6 +2234,7 @@ function startTimer(mode) {
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
   if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets, people: tSet.people });
+  if (typeof pipSync === "function" && pipOn) pipSync();
   startCue(true);   // どのタイマーも「スタート！」（最初の timerTick では鳴らさないので重ならない）
   timerTick(); layoutGrid();
 }
@@ -2381,6 +2389,44 @@ if (NATIVE) {
   };
   cloud.on = localStorage.getItem(CLOUD_KEY) === "on";
   if (cloud.on) { cloud.state = "checking"; cloudStart(); }
+}
+// ---- 小窓（ピクチャ・イン・ピクチャ）：ほかのアプリを使っている間も心拍とタイマーを出す（アプリ版のみ） ----
+// 裏では画面の JavaScript が止まるので、選手（心拍計）とタイマーの設定を iPhone 側に渡しておき、絵は iPhone 側で描く
+const PIP_KEY = "hrTeamMonitor.pip.v1";
+let pipOn = false;
+function pipSync() {
+  if (!NATIVE) return;
+  if (!pipOn) { native({ cmd: "pip", on: false }); return; }
+  const list = [];
+  for (const a of athletes.values()) if (a.device && a.device.native && a.device.id)
+    list.push({ id: String(a.device.id), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) });
+  const t = timer && { mode: timer.mode, acc: timer.acc, startAt: timer.startAt, running: !!timer.running,
+    total: timer.total || 0, work: timer.work || 0, rest: timer.rest || 0, sets: timer.sets || 1, people: timer.people || 1 };
+  native({ cmd: "pip", on: true, athletes: list, timer: t || null });
+}
+function renderPip() {
+  const b = $("pipBtn");
+  b.setAttribute("aria-checked", pipOn ? "true" : "false");
+  b.classList.toggle("on", pipOn);
+}
+if (NATIVE) {
+  window.__pipSupported = (ok) => {
+    $("pipBox").hidden = !ok;
+    if (!ok && pipOn) { pipOn = false; pipSync(); }
+  };
+  native({ cmd: "pipSupported" });
+  pipOn = localStorage.getItem(PIP_KEY) === "on";
+  renderPip();
+  $("pipBtn").onclick = () => {
+    pipOn = !pipOn;
+    try { localStorage.setItem(PIP_KEY, pipOn ? "on" : "off"); } catch {}
+    renderPip(); pipSync();
+    toast(pipOn ? "小窓をオンにしました。ホームに戻ると心拍とタイマーが小さく出ます" : "小窓をオフにしました");
+  };
+  // 選手の名前・タイマーの状態が変わってもすぐ届くよう、こまめに渡す（裏に回る直前にも渡す）
+  setInterval(() => { if (pipOn && !document.hidden) pipSync(); }, 2000);
+  document.addEventListener("visibilitychange", () => { if (pipOn && document.hidden) pipSync(); });
+  if (pipOn) pipSync();
 }
 $("setClose").onclick = () => $("setDlg").close();
 $("menuPocket").onclick = () => { $("setDlg").close(); enterPocket(); };
