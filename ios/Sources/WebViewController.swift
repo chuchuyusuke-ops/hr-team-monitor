@@ -35,6 +35,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     static let appHost = "localhost"
     private var webView: WKWebView!
     private let heartRate = HeartRateManager()
+    private let cloud = CloudStore()   // iCloud で記録を同期（設定でオンにしたときだけ動く）
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
 
@@ -57,6 +58,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         #endif
         view = webView
         heartRate.events = self
+        cloud.onEvent = { [weak self] event in self?.emit(event) }
     }
 
     override func viewDidLoad() {
@@ -92,6 +94,16 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
             emit(["type": "samples", "samples": heartRate.samples(since: since)])
+        case "cloudStart": cloud.start()
+        case "cloudStop": cloud.stop()
+        case "cloudGet": if let name = body["name"] as? String { cloud.get(name) }
+        case "cloudPut":
+            if let id = body["id"] as? String, let t = body["t"] as? String, let json = body["json"] as? String {
+                cloud.put(id: id, t: t, json: json)
+            }
+        case "cloudDel":
+            if let id = body["id"] as? String, let t = body["t"] as? String { cloud.markDeleted(id: id, t: t) }
+        case "cloudRemove": if let name = body["name"] as? String { cloud.remove(name) }
         case "share":
             if let text = body["text"] as? String {
                 share(text: text, filename: body["filename"] as? String ?? "heartrate.csv")

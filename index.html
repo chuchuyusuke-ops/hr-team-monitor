@@ -363,6 +363,14 @@
   .menuList { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .menuList button { width: 100%; text-align: left; min-height: 50px; display: flex; align-items: center; gap: 10px; font-size: 16px; }
   .menuList button .mi { width: 28px; text-align: center; font-size: 20px; }
+  .cloudBox { margin-top: 12px; border: 1.5px solid var(--line); border-radius: 18px; padding: 10px 14px; background: #fff; }
+  .cbHead { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 800; min-height: 44px; }
+  .cbHead .mi { width: 28px; text-align: center; font-size: 20px; } .cbHead .cbT { flex: 1; }
+  .cbNote { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+  .cbState { font-size: 13px; font-weight: 800; margin-top: 6px; color: #1c7a43; } .cbState.bad { color: #b3261e; }
+  .sw { flex: none; width: 56px; height: 32px; min-height: 0; padding: 0; border-radius: 999px; border: none; background: #d9cdd3; position: relative; transition: background .2s; }
+  .sw span { position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); transition: transform .2s; }
+  .sw.on { background: #22b04b; } .sw.on span { transform: translateX(24px); }
   .zLegend { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 8px; font-size: 13px; font-weight: 700; }
   .zLegend span { display: flex; align-items: center; gap: 6px; }
   .zLegend span::before { content: ""; width: 14px; height: 14px; border-radius: 5px; background: var(--c); border: 2px solid var(--e); flex: none; }
@@ -554,6 +562,13 @@
     <button type="button" data-doc="privacy.html"><span class="mi">🔒</span>プライバシーポリシー</button>
     <button type="button" id="aboutLink"><span class="mi">ⓘ</span>医療上の注意・このアプリについて</button>
   </div>
+  <div class="cloudBox" id="cloudBox" hidden>
+    <div class="cbHead"><span class="mi">☁️</span><span class="cbT">iCloudで記録を同期</span>
+      <button type="button" class="sw" id="cloudBtn" role="switch" aria-checked="false" aria-label="iCloudで記録を同期"><span></span></button></div>
+    <div class="cbNote">同じ Apple ID の iPhone・iPad で、練習の記録・メモ・写真をそろえます。それぞれの端末でオンにしてください。
+      記録はあなた自身の iCloud に保存され、開発者には送られません。選手の名前や写真の設定は端末ごとです。</div>
+    <div class="cbState" id="cloudState" role="status"></div>
+  </div>
   <div class="secTitle" style="margin-top:16px">タイルの色（最大心拍数に対する割合）</div>
   <div class="zLegend">
     <span style="--c:#fff;--e:#d9c3cf">安静 50%未満</span>
@@ -580,7 +595,7 @@
   <div class="dTitle">ⓘ Heartレートモニターについて</div>
   <p class="note"><b>医療機器ではありません。</b>病気の診断・治療・予防には使えません。体調に不安があるときは、運動をやめて医師に相談してください。</p>
   <p><b>最大心拍数と運動の強さ（ゾーン）は推定値です。</b>最大心拍数を入れないときは「220 − 年齢」で計算し、年齢も入れないときは仮の値として 190 を使います。実際の値は人によって大きくちがいます。表示は練習の目安としてお使いください。</p>
-  <p>心拍数・選手の情報・写真・記録は、この端末の中だけに保存します。開発者や第三者に送ることはありません。</p>
+  <p>心拍数・選手の情報・写真・記録は、この端末の中に保存します（アプリ版で「iCloudで記録を同期」をオンにしたときは、練習の記録をあなた自身の iCloud にも保存します）。開発者や第三者に送ることはありません。</p>
   <div class="row">
     <button type="button" data-doc="privacy.html">プライバシーポリシー</button>
     <button type="button" data-doc="support.html">サポート・使い方</button>
@@ -702,6 +717,13 @@ window.__nativeHR = (ev) => {
     case "hr": if (a) { a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || []); } break;
     case "battery": if (a) { a.battery = ev.level; updateTile(a); } break;
     case "samples": backfill(ev.samples || []); break;
+    case "cloud":
+      if (!cloud.on) break;
+      cloud.state = ev.state;
+      if (ev.state === "ready" && Array.isArray(ev.items)) cloudMerge(ev.items);
+      renderCloud(); break;
+    case "cloudItem": if (cloud.on) cloudReceive(ev.name, ev.json); break;
+    case "cloudItemFailed": cloud.waiting.delete(ev.name); break;
     case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「Heartレートモニター」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
@@ -723,6 +745,7 @@ function nativeResume() {
   if (Date.now() - lastResume < 1500) return;   // 二重に呼ばれても1回だけ
   lastResume = Date.now();
   native({ cmd: "sync" });
+  cloudStart();   // ほかの端末で増えた記録を取りに行く
   if (recording) {
     recording.paused = true;
     native({ cmd: "getSamples", since: recording.start });
@@ -752,7 +775,7 @@ function backfill(samples) {
     for (const k of Object.keys(vals)) if (!r.hr[k]) { r.hr[k] = new Array(r.t.length - 1).fill(null); r.people[k] = snapshotPerson(k); }
     for (const k in r.hr) r.hr[k].push(vals[k] ?? null);
   }
-  if (offs.length >= 3) { toast(`画面を消していた間の記録（${fmtDur(offs.length)}）を取り込みました`); db.put(r).catch(() => {}); }
+  if (offs.length >= 3) { toast(`画面を消していた間の記録（${fmtDur(offs.length)}）を取り込みました`); touch(r); db.put(r).catch(() => {}); }
 }
 
 // ---- tile UI ----
@@ -1247,10 +1270,128 @@ const db = (() => {
   return {
     put: (s) => tx("readwrite", (st) => st.put(s)),
     del: (id) => tx("readwrite", (st) => st.delete(id)),
+    get: (id) => tx("readonly", (st) => st.get(id)),
     all: () => tx("readonly", (st) => st.getAll()),
     keys: () => tx("readonly", (st) => st.getAllKeys()),
   };
 })();
+
+// ---- iCloud で端末どうし記録をそろえる（iPhone・iPad のアプリだけ。設定でオンにしたときだけ） ----
+// 1件の記録＝iCloud の1ファイル。更新時刻（updatedAt）の新しいほうを残す。
+// 消した記録は「消した印」を置いて、ほかの端末でも消す。選手の名前・写真などの設定は端末ごと。
+const CLOUD_KEY = "hrTeamMonitor.cloud.v1", CLOUD_DEL_KEY = "hrTeamMonitor.cloudDeleted.v1";
+const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, waiting: new Set(), bad: new Set() };
+const verOf = (s) => Number.isSafeInteger(s.updatedAt) ? s.updatedAt : Number.isSafeInteger(s.end) ? s.end : s.id;
+function touch(s) { s.updatedAt = Math.max(Date.now(), (Number.isSafeInteger(s.updatedAt) ? s.updatedAt : 0) + 1); }
+// 記録を保存して、同期がオンなら iCloud にも送る
+async function saveSession(s) { touch(s); await db.put(s); cloudPush(s); }
+function cloudPush(s) {
+  if (!cloud.on || cloud.state !== "ready" || !s || (recording && recording.id === s.id)) return;
+  native({ cmd: "cloudPut", id: String(s.id), t: String(verOf(s)), json: JSON.stringify(s) });
+}
+function readCloudDels() { try { const o = JSON.parse(localStorage.getItem(CLOUD_DEL_KEY) || "{}"); return isObj(o) ? o : {}; } catch { return {}; } }
+function writeCloudDels(o) { try { localStorage.setItem(CLOUD_DEL_KEY, JSON.stringify(o)); } catch {} }
+// 記録を消したことを覚えておき、iCloud に「消した印」を置く（つながっていないときは、次につながったときに置く）
+function cloudForget(id) {
+  if (!NATIVE) return;
+  const t = Date.now(), dels = readCloudDels();
+  dels[id] = t; writeCloudDels(dels);
+  if (cloud.on && cloud.state === "ready") native({ cmd: "cloudDel", id: String(id), t: String(t) });
+}
+function cloudStart() { if (NATIVE && cloud.on) native({ cmd: "cloudStart" }); }
+function setCloud(on) {
+  cloud.on = on;
+  try { localStorage.setItem(CLOUD_KEY, on ? "on" : "off"); } catch {}
+  if (on) { cloud.state = "checking"; native({ cmd: "cloudStart" }); }
+  else { cloud.state = "off"; native({ cmd: "cloudStop" }); }
+  renderCloud();
+}
+function renderCloud() {
+  if (!NATIVE) return;
+  const b = $("cloudBtn");
+  b.setAttribute("aria-checked", cloud.on ? "true" : "false");
+  b.classList.toggle("on", cloud.on);
+  const hm = (t) => `${new Date(t).getHours()}:${pad2(new Date(t).getMinutes())}`;
+  $("cloudState").textContent = !cloud.on ? "オフ：この端末の中だけに保存しています"
+    : cloud.state === "unavailable" ? "⚠ iCloud が使えません。設定アプリ → 自分の名前 → iCloud で、サインインと iCloud Drive をオンにしてください"
+    : cloud.state === "ready" ? `オン：同じ Apple ID の端末と記録をそろえています${cloud.lastAt ? `（最終確認 ${hm(cloud.lastAt)}）` : ""}`
+    : "オン：iCloud を確認しています…";
+  $("cloudState").classList.toggle("bad", cloud.on && cloud.state === "unavailable");
+}
+// iCloud にあるファイルの一覧と、この端末の記録をくらべて、新しいほうにそろえる
+async function cloudMerge(items) {
+  if (cloud.busy) { cloud.again = items; return; }
+  cloud.busy = true;
+  let changed = false;
+  try {
+    const best = new Map(), names = new Map();
+    for (const it of items) {
+      if (!isObj(it) || !/^\d{1,16}$/.test(it.id) || !/^\d{1,16}$/.test(it.t) || typeof it.name !== "string") continue;
+      const id = Number(it.id), t = Number(it.t), del = it.del === true;
+      if (!names.has(id)) names.set(id, []);
+      names.get(id).push(it.name);
+      const b = best.get(id);
+      if (!b || t > b.t || (t === b.t && del)) best.set(id, { t, del, name: it.name });
+    }
+    const local = new Map((await db.all()).map((s) => [s.id, s]));
+    // この端末で消した記録：iCloud に「消した印」を置く（消したあとで別の端末が直したものは残す）
+    const dels = readCloudDels();
+    for (const key of Object.keys(dels)) {
+      const id = Number(key), delT = Number(dels[key]), b = best.get(id);
+      if (!Number.isSafeInteger(id) || !Number.isSafeInteger(delT)) { delete dels[key]; continue; }
+      if (b && b.del && b.t >= delT) { delete dels[key]; continue; }      // もう伝わっている
+      if (b && !b.del && b.t > delT) { delete dels[key]; continue; }     // 消したあとに別の端末で直された
+      if (local.has(id)) { delete dels[key]; continue; }                 // この端末に戻した（バックアップから戻すなど）
+      native({ cmd: "cloudDel", id: key, t: String(delT) });
+      best.set(id, { t: delT, del: true, name: `${key}__${delT}.del` });
+    }
+    writeCloudDels(dels);
+    const openId = reviewMode === "session" ? openSid : null;
+    for (const [id, b] of best) {
+      if (recording && recording.id === id) continue;
+      const s = local.get(id), v = s ? verOf(s) : -1;
+      if (b.del) {
+        if (s && v <= b.t) {
+          await db.del(id).catch(() => {}); changed = true;
+          if (openId === id) { reviewMode = "list"; if (curView === "review") openHistory(); }
+        } else if (s) cloudPush(s);
+      } else if (v < b.t) {
+        if (!cloud.waiting.has(b.name) && !cloud.bad.has(b.name)) { cloud.waiting.add(b.name); native({ cmd: "cloudGet", name: b.name }); }
+      } else if (v > b.t) cloudPush(s);
+      for (const n of names.get(id) || []) if (n !== b.name) native({ cmd: "cloudRemove", name: n });   // 古いファイルを片づける
+    }
+    for (const [id, s] of local) if (!best.has(id) && !(recording && recording.id === id)) cloudPush(s);
+    cloud.lastAt = Date.now();
+  } catch (e) { console.warn("cloud merge", e); }
+  finally {
+    cloud.busy = false;
+    renderCloud();
+    if (changed && curView === "review" && reviewMode === "list") openHistory();
+    if (cloud.again) { const a = cloud.again; cloud.again = null; cloudMerge(a); }
+  }
+}
+// iCloud から届いた1件を、記録として確かめてから保存する（バックアップから戻すときと同じ確認）
+async function cloudReceive(name, json) {
+  cloud.waiting.delete(name);
+  const m = /^(\d{1,16})__(\d{1,16})\.json$/.exec(name);
+  if (!m || typeof json !== "string") return;
+  let s;
+  try { s = sanitizeSession(JSON.parse(json), []); } catch { cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない
+  if (s.id !== Number(m[1])) { cloud.bad.add(name); return; }
+  s.updatedAt = Number(m[2]);
+  if (recording && recording.id === s.id) return;
+  const cur = await db.get(s.id).catch(() => null);
+  if (cur && verOf(cur) >= s.updatedAt) return;
+  if (readCloudDels()[s.id]) return;
+  // 開いている記録のメモを書いている途中なら、書き終わってから（次の確認で）入れる
+  const editing = reviewMode === "session" && openSid === s.id && document.activeElement && document.activeElement.id === "memoText";
+  if (editing) return;
+  await db.put(s);
+  if (reviewMode === "session" && openSid === s.id) {
+    if (curView === "review") openSession(s);
+    else reviewMode = "list";   // 別のタブを見ているときは、次に「きろく」を開いたときに読み直す
+  } else if (reviewMode === "list" && curView === "review") openHistory();
+}
 
 function snapshotPerson(key) {
   const p = profiles[key] || {};
@@ -1288,7 +1429,7 @@ function tick() {
       const live = [...athletes.values()].filter((a) => a.connected && now - a.last <= 5000).length;
       $("pkInfo").textContent = `記録中 ・ 測定中 ${live} / ${athletes.size}人`;
     }
-    if (r.t.length % 10 === 0) db.put(r).catch(() => {});   // 10秒ごとに保存（途中で落ちても残る）
+    if (r.t.length % 10 === 0) { touch(r); db.put(r).catch(() => {}); }   // 10秒ごとに保存（途中で落ちても残る）
   } else if (pocketOn && !recording) {
     const d = new Date(now);
     $("pkTime").textContent = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -1323,7 +1464,7 @@ async function toggleRec() {
     if (NATIVE) native({ cmd: "recStop" });
     showRecState(0);
     if (r.t.length < 3) { db.del(r.id).catch(() => {}); toast("記録が短すぎたので保存しませんでした"); return; }
-    try { await db.put(r); toast("記録を保存しました 📖「きろく」で練習メモや写真も残せます"); }
+    try { await saveSession(r); toast("記録を保存しました 📖「きろく」で練習メモや写真も残せます"); }
     catch { toast("保存に失敗しました。CSVで保存してください"); }
   }
 }
@@ -1453,7 +1594,7 @@ function bindMemo(s) {
   const save = async () => {
     clearTimeout(timer); timer = null;
     if (s.memoOnly && !saved && !(s.memo || "").trim() && !s.photos.length) return;
-    try { await db.put(s); saved = true; mark("保存しました ✓"); }
+    try { await saveSession(s); saved = true; mark("保存しました ✓"); }
     catch (e) { mark("保存できませんでした"); toast("保存に失敗しました：" + (e && e.message || e)); }
   };
   const ta = $("memoText");
@@ -1566,6 +1707,7 @@ function sanitizeSession(x, notes) {
   if (!Number.isFinite(start) || start < Date.UTC(2000, 0, 1) || start > Date.UTC(2100, 0, 1)) bkFail("開始日時が正しくありません");
   const out = { id, start, end: start, t: [], hr: {}, people: {} };
   if (x.memoOnly === true) out.memoOnly = true;
+  if (Number.isSafeInteger(x.updatedAt) && x.updatedAt > 0) out.updatedAt = x.updatedAt;   // 最後に直した時刻（iCloud 同期で使う）
   if (x.memo !== undefined && x.memo !== null) {
     if (typeof x.memo !== "string") bkFail("練習メモの形が正しくありません");
     if (x.memo.length > BK_LIMIT.memo) bkFail("練習メモが長すぎます");
@@ -1659,7 +1801,7 @@ async function importBackup(file) {
     }
   } catch (e) { res.error = e instanceof BkError ? e.message : "読み込めませんでした（" + ((e && e.message) || e) + "）"; }
   showRestoreResult(res);
-  if (res.ok) openHistory();
+  if (res.ok) { openHistory(); cloudStart(); }
 }
 
 // 復元の結果は、きろく画面の上にダイアログで出す（文字は textContent で入れる）
@@ -1696,9 +1838,11 @@ const PPL_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const fmtClock = (sec) => `${Math.floor(sec / 60)}:${pad2(Math.floor(sec % 60))}`;
 
 // 記録の詳細：日付・人数・選手の切り替え・平均と最大・グラフ・ゾーンの割合・ノート風のメモ
+let openSid = null;   // 開いている記録の番号（iCloud から新しい内容が届いたときに表示し直す）
 function openSession(s, pick) {
   showView("review");
   reviewMode = "session";
+  openSid = s.id;
   $("rvTitle").textContent = s.memoOnly ? "練習メモ" : "練習のきろく";
   $("rvBack").classList.remove("hidden");
   $("rvBack").onclick = openHistory;
@@ -1706,7 +1850,7 @@ function openSession(s, pick) {
   $("rvCsv").onclick = () => exportCsv(s);
   $("rvDel").onclick = async () => {
     if (!confirm("この記録を削除しますか？")) return;
-    await db.del(s.id).catch(() => {}); openHistory();
+    await db.del(s.id).catch(() => {}); cloudForget(s.id); openHistory();
   };
   if (!Array.isArray(s.t) || !isObj(s.hr)) { s.t = Array.isArray(s.t) ? s.t : []; s.hr = isObj(s.hr) ? s.hr : {}; }
   if (!isObj(s.people)) s.people = {};
@@ -2165,7 +2309,16 @@ $("historyBtn").onclick = () => {
   if (reviewMode === "session" && $("rvBack").onclick) { $("rvBack").onclick(); return; }   // 詳細を見ているときは一覧へ（メモは保存してから）
   openHistory();
 };
-$("setBtn").onclick = () => $("setDlg").showModal();
+$("setBtn").onclick = () => { renderCloud(); $("setDlg").showModal(); };
+if (NATIVE) {
+  $("cloudBox").hidden = false;
+  $("cloudBtn").onclick = () => {
+    setCloud(!cloud.on);
+    toast(cloud.on ? "iCloud同期をオンにしました。もう一方の端末でもオンにしてください" : "iCloud同期をオフにしました（iCloud にある記録は消えません）");
+  };
+  cloud.on = localStorage.getItem(CLOUD_KEY) === "on";
+  if (cloud.on) { cloud.state = "checking"; cloudStart(); }
+}
 $("setClose").onclick = () => $("setDlg").close();
 $("menuPocket").onclick = () => { $("setDlg").close(); enterPocket(); };
 $("demoBtn").onclick = () => { $("setDlg").close(); showView("vMonitor"); addDemo(); };

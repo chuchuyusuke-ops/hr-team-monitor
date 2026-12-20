@@ -16,6 +16,10 @@ on:
     branches: [main]
     paths: ["index.html", "privacy.html", "support.html", "favicon.png", "ios/**", ".github/workflows/testflight.yml"]
   workflow_dispatch:
+    inputs:
+      upload:
+        description: "TestFlight に送る（no にすると、署名とiCloudの設定の確認だけして送らない。作業ブランチでも動く）"
+        default: "yes"
 
 concurrency:
   group: testflight
@@ -23,8 +27,9 @@ concurrency:
 
 jobs:
   upload:
-    # 手動で実行したときも、main ブランチのときだけ TestFlight に送る（作業ブランチからは配布しない）
-    if: github.ref == 'refs/heads/main'
+    # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
+    # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
+    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no'
     runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:
@@ -32,6 +37,7 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      UPLOAD: ${{ github.event.inputs.upload == 'no' && 'no' || 'yes' }}
     steps:
       - name: Check secrets
         id: check
@@ -107,6 +113,17 @@ jobs:
                   print("register device:", st, [e.get("detail") for e in js.get("errors", [])])
           else:
               print("DEVICE_UDID なし：端末登録はしない（App Store 向けの署名には不要）")
+          # iCloud（記録の同期）を App ID で使えるようにする（すでにオンなら何もしない）
+          st, js = call("GET", "/v1/bundleIds?filter[identifier]=jp.hrteammonitor.app&include=bundleIdCapabilities")
+          bid = [d for d in js.get("data", []) if d["attributes"]["identifier"] == "jp.hrteammonitor.app"]
+          if bid:
+              caps = [c["attributes"].get("capabilityType") for c in js.get("included", []) if c.get("type") == "bundleIdCapabilities"]
+              print("capabilities:", caps)
+              if "ICLOUD" not in caps:
+                  st, js = call("POST", "/v1/bundleIdCapabilities", {"data": {"type": "bundleIdCapabilities",
+                      "attributes": {"capabilityType": "ICLOUD", "settings": [{"key": "ICLOUD_VERSION", "options": [{"key": "XCODE_6"}]}]},
+                      "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": bid[0]["id"]}}}}})
+                  print("enable iCloud:", st, [e.get("detail") for e in js.get("errors", [])])
           PY
 
       - name: Archive (unsigned; signed at export with Apple's cloud certificate)
@@ -125,6 +142,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             archive | tail -n 80
+          # 署名なしの archive にはエンタイトルメント（iCloud を使う許可）が入らない。
+          # 仮の署名（ad-hoc）で入れておくと、書き出しのときの本番の署名に引き継がれる
+          APP=$(ls -d build/HRTeam.xcarchive/Products/Applications/*.app)
+          codesign --force --sign - --entitlements HRTeam.entitlements --generate-entitlement-der "$APP"
+          codesign -d --entitlements - "$APP" | head -40
 
       - name: Upload to TestFlight
         if: steps.check.outputs.ready == 'true'
@@ -138,7 +160,7 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>$( [ "$UPLOAD" = yes ] && echo upload || echo export )</string>
             <key>signingStyle</key><string>automatic</string>
             <key>teamID</key><string>${APPLE_TEAM_ID}</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
@@ -149,3 +171,7 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -n 60
+          if [ "$UPLOAD" != yes ]; then
+            echo "確認だけ（TestFlight には送っていません）。書き出したアプリのエンタイトルメント："
+            cd build/export && unzip -q -o *.ipa && codesign -d --entitlements - Payload/*.app | head -60
+          fi
