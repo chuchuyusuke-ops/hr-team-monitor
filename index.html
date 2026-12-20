@@ -18,8 +18,9 @@
     --num: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", system-ui, sans-serif;
     /* ゾーンの色（濃い色＝ハート・線・凡例、薄い色＝タイルの背景、枠＝タイルのふち） */
     --z0: #b9a9c9; --z1: #3d97e0; --z2: #1fa874; --z3: #d49b00; --z4: #ee7433; --z5: #F52268;
-    --b0: #efebfa; --b1: #e2f2ff; --b2: #def7ea; --b3: #fff4cc; --b4: #ffe9d8; --b5: #ffe0e9;
-    --e0: #d9d0f0; --e1: #b9dcfa; --e2: #b5ebd0; --e3: #f8e08e; --e4: #fbc9a6; --e5: #ffb3c9;
+    /* タイルの背景：遠くからでもゾーンがわかる濃さ（文字は濃いチョコ色のまま読める） */
+    --b0: #ddd5f0; --b1: #74bdf5; --b2: #6ad6a3; --b3: #ffd84a; --b4: #ffa766; --b5: #ff7ba3;
+    --e0: #b4a7d8; --e1: #3d97e0; --e2: #1fa874; --e3: #d9a400; --e4: #ee7433; --e5: #F52268;
     --tabH: 62px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -107,6 +108,8 @@
   .tile.zone4 { --accent: var(--z4); --bgc: var(--b4); --edge: var(--e4); }
   .tile.zone5 { --accent: var(--z5); --bgc: var(--b5); --edge: var(--e5); }
   .tile.zone5:not(.off) { animation: glow 1s ease-in-out infinite alternate; }
+  /* 受信中で安静（50%未満）は白。止まったとき（ラベンダー）と見分ける */
+  .tile:not(.off):not(.zone1):not(.zone2):not(.zone3):not(.zone4):not(.zone5) { --bgc: #ffffff; --edge: #e9d9e1; }
   @keyframes glow { to { background: #ffd0de; } }
   .tile .photo { display: none; position: absolute; inset: 0; background-size: cover; background-position: center 30%; }
   .tile .photo::after { content: ""; position: absolute; inset: 0; background: var(--bgc); opacity: .7; transition: background .5s; }
@@ -141,9 +144,9 @@
   .tile .bpm small { font-size: .3em; color: #4d3540; font-weight: 700; margin-left: .2em; letter-spacing: 0; }
   .tile.off .bpm { color: #8d7fa6; }
   .tile .pctrow { display: flex; align-items: center; gap: .25em; font-size: min(11cqh, 10cqw); margin-top: .25em; }
-  .tile .heart { width: 1.1em; height: 1.1em; color: var(--accent); animation: beat var(--beat, 1s) ease-in-out infinite; flex: none; }
-  .tile .pct { font-family: var(--num); font-weight: 800; color: var(--accent); filter: brightness(.9); }
-  .tile .zname { font-size: .62em; font-weight: 800; color: var(--accent); filter: brightness(.8); margin-left: .2em; white-space: nowrap; }
+  .tile .heart { width: 1.1em; height: 1.1em; color: #fff; filter: drop-shadow(0 1px 1.5px rgba(53,25,39,.45)); animation: beat var(--beat, 1s) ease-in-out infinite; flex: none; }
+  .tile .pct { font-family: var(--num); font-weight: 800; color: var(--text); }
+  .tile .zname { font-size: .62em; font-weight: 800; color: var(--text); margin-left: .2em; white-space: nowrap; }
   .tile.off .pctrow { display: none; }
   .tile .state { display: none; flex-direction: column; align-items: flex-start; gap: .35em; margin-top: .35em; font-size: min(9.5cqh, 8.5cqw); }
   .tile.off .state { display: flex; }
@@ -553,12 +556,13 @@
   </div>
   <div class="secTitle" style="margin-top:16px">タイルの色（最大心拍数に対する割合）</div>
   <div class="zLegend">
+    <span style="--c:#fff;--e:#d9c3cf">安静 50%未満</span>
     <span style="--c:var(--b1);--e:var(--z1)">ウォームアップ 50–60%</span>
     <span style="--c:var(--b2);--e:var(--z2)">脂肪燃焼 60–70%</span>
     <span style="--c:var(--b3);--e:var(--z3)">持久力 70–80%</span>
     <span style="--c:var(--b4);--e:var(--z4)">スピード 80–90%</span>
     <span style="--c:var(--b5);--e:var(--z5)">全力 90%以上</span>
-    <span style="--c:var(--b0);--e:var(--z0)">信号なし・切断</span>
+    <span style="--c:var(--b0);--e:var(--e0)">信号なし・切断</span>
   </div>
   <p class="smallNote">最大心拍数とゾーンは推定値です。名前をタップすると、名前・最大心拍数・写真・キャラを設定できます。信号が止まると自動でつなぎ直します。</p>
   <div class="row"><button type="button" id="setClose" class="primary">閉じる</button></div>
@@ -1024,7 +1028,7 @@ function drawSpark(a) {
   let lo = Infinity, hi = -Infinity;
   for (const v of vals) { if (v < lo) lo = v; if (v > hi) hi = v; }
   lo -= 5; hi += 5;
-  ctx.strokeStyle = ZC[a.zone || 0] || "#b9a9c9"; ctx.lineWidth = 2.4; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.beginPath();
+  ctx.strokeStyle = a.zone ? "rgba(53, 25, 39, .7)" : "#9d8fc4"; ctx.lineWidth = 2.4; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.beginPath();
   let started = false;
   hist.forEach((v, i) => {
     const x = (i / (HISTORY_SEC - 1)) * w;
