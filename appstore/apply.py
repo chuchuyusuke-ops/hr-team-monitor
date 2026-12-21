@@ -87,8 +87,16 @@ show("description/keywords/promo/support", *call("PATCH", f"/v1/appStoreVersionL
 st, js = call("GET", f"/v1/appStoreVersions/{ver}/appStoreReviewDetail")
 if st == 200 and js.get("data"):
     rid = js["data"]["id"]
-    show("reviewNotes", *call("PATCH", f"/v1/appStoreReviewDetails/{rid}", {"data": {"type": "appStoreReviewDetails", "id": rid,
-         "attributes": {"notes": META["reviewNotes"], "demoAccountRequired": False}}}))
+    if (js["data"]["attributes"].get("notes") or "") == META["reviewNotes"]:
+        print("reviewNotes: 変更なし")
+    else:
+        st, js = call("PATCH", f"/v1/appStoreReviewDetails/{rid}", {"data": {"type": "appStoreReviewDetails", "id": rid,
+                      "attributes": {"notes": META["reviewNotes"], "demoAccountRequired": False}}})
+        if st == 409 and any("contact" in (e.get("detail") or "") for e in js.get("errors", [])):
+            # 連絡先（名前・電話・メール）は App Store Connect の画面で入れてもらう。入れたあとにもう一度実行すれば更新される
+            print("reviewNotes: 連絡先がまだ空なので更新できません（画面で連絡先を入れてから、もう一度実行）")
+        else:
+            show("reviewNotes", st, js)
 else:
     show("reviewNotes", *call("POST", "/v1/appStoreReviewDetails", {"data": {"type": "appStoreReviewDetails",
          "attributes": {"notes": META["reviewNotes"], "demoAccountRequired": False},
