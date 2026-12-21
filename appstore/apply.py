@@ -58,9 +58,9 @@ show("categories", *call("PATCH", f"/v1/appInfos/{info}", {"data": {"type": "app
 st, js = call("GET", f"/v1/appInfos/{info}/appInfoLocalizations")
 il = [l for l in js.get("data", []) if l["attributes"]["locale"] == loc]
 if il:
-    show("subtitle/privacyPolicyUrl", *call("PATCH", f"/v1/appInfoLocalizations/{il[0]['id']}", {"data": {
+    show("name/subtitle/privacyPolicyUrl", *call("PATCH", f"/v1/appInfoLocalizations/{il[0]['id']}", {"data": {
         "type": "appInfoLocalizations", "id": il[0]["id"],
-        "attributes": {"subtitle": META["subtitle"], "privacyPolicyUrl": META["privacyPolicyUrl"]}}}))
+        "attributes": {"name": META["name"], "subtitle": META["subtitle"], "privacyPolicyUrl": META["privacyPolicyUrl"]}}}))
 else:
     print("appInfoLocalization が見つかりません:", loc); failed.append("appInfoLocalization")
 

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Heartレートモニター</title>
+<title>ぴこは～と</title>
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="favicon.png">
-<meta name="apple-mobile-web-app-title" content="Heartレートモニター">
+<meta name="apple-mobile-web-app-title" content="ぴこは～と">
 <meta name="theme-color" content="#FFF9F6">
 <style>
   /* ===== いちごミルク × バドミントン ===== */
@@ -430,7 +430,7 @@
   <section class="view sel" id="vMonitor" aria-label="モニター">
     <div class="vHead">
       <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><g class="hb"><path fill="#F52268" d="M24 42s-16-9.6-20.4-19.2C.6 16.1 4.4 7.5 12.6 7.5c4.8 0 8 2.8 11.4 6.9 3.4-4.1 6.6-6.9 11.4-6.9 8.2 0 12 8.6 9 15.3C40 32.4 24 42 24 42z"/><path fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M7 24h9l3-6 4.5 12 4-9 2.5 3H41"/></g></svg>
-      <h1>Heartレートモニター</h1>
+      <h1>ぴこは～と</h1>
       <button class="iconBtn" id="pocketBtn" title="ポケットモード（画面を暗くして記録を続ける）" aria-label="ポケットモード"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></button>
       <button class="iconBtn" id="setBtn" title="設定・使い方" aria-label="設定・使い方"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     </div>
@@ -603,7 +603,7 @@
 </dialog>
 
 <dialog id="aboutDlg">
-  <div class="dTitle">ⓘ Heartレートモニターについて</div>
+  <div class="dTitle">ⓘ ぴこは～とについて</div>
   <p class="note"><b>医療機器ではありません。</b>病気の診断・治療・予防には使えません。体調に不安があるときは、運動をやめて医師に相談してください。</p>
   <p><b>最大心拍数と運動の強さ（ゾーン）は推定値です。</b>最大心拍数を入れないときは「220 − 年齢」で計算し、年齢も入れないときは仮の値として 190 を使います。実際の値は人によって大きくちがいます。表示は練習の目安としてお使いください。</p>
   <p>心拍数・選手の情報・写真・記録は、この端末の中に保存します（アプリ版で「iCloudで記録を同期」をオンにしたときは、練習の記録をあなた自身の iCloud にも保存します）。開発者や第三者に送ることはありません。</p>
@@ -737,7 +737,7 @@ window.__nativeHR = (ev) => {
     case "cloudItemFailed": cloud.waiting.delete(ev.name); break;
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "pipState": if (window.__pipState) window.__pipState(ev); break;
-    case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「Heartレートモニター」→ Bluetooth をオンにしてください");
+    case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
 };
