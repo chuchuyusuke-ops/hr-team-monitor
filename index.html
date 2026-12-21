@@ -237,8 +237,9 @@
   .tCtrl button { flex: 1; min-height: 60px; font-size: 20px; border-radius: 999px; }
   .tCtrl #tvPlay { flex: 1.3; }
   .tCtrl .ghost { color: var(--text); border-color: #ddd0d6; }
-  .tLinks { display: flex; justify-content: center; gap: 18px; flex-wrap: wrap; }
-  .tLinks button { width: auto; min-height: 36px; padding: 4px 6px; border: none; background: none; box-shadow: none; color: var(--muted); font-size: 14px; }
+  .tLinks { display: flex; gap: 10px; }
+  .tLinks button { flex: 1; min-height: 50px; padding: 6px 10px; border-radius: 999px; border: 2px solid #e7b3c6; background: #fff;
+                   box-shadow: none; color: var(--text); font-size: 16px; font-weight: 800; }
   .tLinks button[hidden], #tStart[hidden] { display: none; }
   .tCard { background: #fff; border: 1.5px solid var(--line); border-radius: 22px; padding: 14px 16px; }
   .tCard label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); font-weight: 700; }
@@ -479,7 +480,7 @@
       <div class="tCtrl" id="tCtrl">
         <button class="primary" id="tvPlay">▶ スタート</button>
       </div>
-      <div class="tLinks"><button id="tvReset" hidden>↻ リセット</button><button id="tvClose" hidden>✕ タイマーを終わって設定にもどる</button></div>
+      <div class="tLinks"><button id="tvReset" hidden>↻ リセット</button><button id="tvClose" hidden aria-label="タイマーを終わって設定にもどる">✕ 終わる</button></div>
       <div id="tSetup">
         <div class="tCard">
           <div class="tPane" data-m="sw">
