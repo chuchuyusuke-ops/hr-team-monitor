@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ。どちらも送らない。作業ブランチでも動く）"
+        description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ／store＝App Store の掲載情報を見るだけ。どれも送らない。作業ブランチでも動く）"
         default: "yes"
       pip:
         description: "小窓（ピクチャ・イン・ピクチャ）を入れる（no＝外したアプリを作る。審査で問題になったとき用）"
@@ -32,7 +32,7 @@ jobs:
   upload:
     # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
     # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
-    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status'
+    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store'
     runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:
@@ -41,7 +41,7 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
       PIP: ${{ github.event.inputs.pip == 'no' && 'no' || 'yes' }}
-      UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status') && github.event.inputs.upload || 'yes' }}
+      UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store') && github.event.inputs.upload || 'yes' }}
     steps:
       - name: Check secrets
         id: check
@@ -138,6 +138,43 @@ jobs:
               from collections import Counter
               print("テスター全体:", len(js.get("data", [])), "人", dict(Counter(x["attributes"].get("state") for x in js.get("data", []))))
               raise SystemExit(0)
+          if os.environ.get("UPLOAD") == "store":
+              # App Store の掲載情報がどこまで入っているか（中身の文は出さず、入っているかどうかと文字数だけ）
+              st, js = call("GET", "/v1/apps?filter[bundleId]=jp.hrteammonitor.app")
+              a = js["data"][0]; app = a["id"]
+              print("app:", {k: a["attributes"].get(k) for k in ("primaryLocale", "contentRightsDeclaration", "isOrEverWasMadeForKids")})
+              st, js = call("GET", f"/v1/apps/{app}/appInfos?include=primaryCategory,secondaryCategory,ageRatingDeclaration")
+              for i in js.get("data", []):
+                  rel = i.get("relationships", {})
+                  print("appInfo:", i["attributes"].get("appStoreState") or i["attributes"].get("state"),
+                        "category=", (rel.get("primaryCategory", {}).get("data") or {}).get("id"),
+                        "/", (rel.get("secondaryCategory", {}).get("data") or {}).get("id"))
+                  _, L = call("GET", f"/v1/appInfos/{i['id']}/appInfoLocalizations")
+                  for l in L.get("data", []):
+                      at = l["attributes"]
+                      print("  info", at.get("locale"), {k: (len(at[k]) if at.get(k) else 0) for k in ("name", "subtitle", "privacyPolicyUrl", "privacyChoicesUrl")})
+              st, js = call("GET", f"/v1/apps/{app}/appStoreVersions?limit=5")
+              for v in js.get("data", []):
+                  at = v["attributes"]
+                  print("version:", at.get("versionString"), at.get("appStoreState") or at.get("appVersionState"), "release=", at.get("releaseType"), "copyright=", bool(at.get("copyright")))
+                  _, b = call("GET", f"/v1/appStoreVersions/{v['id']}/build")
+                  print("  build:", (b.get("data") or {}).get("attributes", {}).get("version"))
+                  _, rd = call("GET", f"/v1/appStoreVersions/{v['id']}/appStoreReviewDetail")
+                  r = (rd.get("data") or {}).get("attributes", {})
+                  print("  review detail:", {k: bool(r.get(k)) for k in ("contactFirstName", "contactLastName", "contactPhone", "contactEmail", "notes", "demoAccountRequired")})
+                  _, L = call("GET", f"/v1/appStoreVersions/{v['id']}/appStoreVersionLocalizations")
+                  for l in L.get("data", []):
+                      at = l["attributes"]
+                      print("  loc", at.get("locale"), {k: (len(at[k]) if at.get(k) else 0) for k in ("description", "keywords", "promotionalText", "supportUrl", "marketingUrl", "whatsNew")})
+                      _, S = call("GET", f"/v1/appStoreVersionLocalizations/{l['id']}/appScreenshotSets?include=appScreenshots")
+                      for ss in S.get("data", []):
+                          n = len(ss.get("relationships", {}).get("appScreenshots", {}).get("data", []) or [])
+                          print("    screenshots", ss["attributes"].get("screenshotDisplayType"), n)
+              st, js = call("GET", f"/v1/apps/{app}/appPriceSchedule?include=manualPrices")
+              print("price schedule:", st, "manual prices:", len(js.get("included", []) or []))
+              st, js = call("GET", f"/v1/apps/{app}/appAvailabilityV2")
+              print("availability:", st, (js.get("data") or {}).get("attributes"))
+              raise SystemExit(0)
           # iCloud（記録の同期）を App ID で使えるようにする（すでにオンなら何もしない）
           st, js = call("GET", "/v1/bundleIds?filter[identifier]=jp.hrteammonitor.app&include=bundleIdCapabilities")
           bid = [d for d in js.get("data", []) if d["attributes"]["identifier"] == "jp.hrteammonitor.app"]
@@ -152,7 +189,7 @@ jobs:
           PY
 
       - name: Archive (unsigned; signed at export with Apple's cloud certificate)
-        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && env.UPLOAD != 'store'
         working-directory: ios
         run: |
           set -o pipefail
@@ -174,7 +211,7 @@ jobs:
           codesign -d --entitlements - "$APP" | head -40
 
       - name: Upload to TestFlight
-        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && env.UPLOAD != 'store'
         working-directory: ios
         run: |
           set -o pipefail
