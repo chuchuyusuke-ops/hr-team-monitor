@@ -4,27 +4,52 @@ import AVFoundation
 import CoreMedia
 
 /// 小窓（ピクチャ・イン・ピクチャ）：ほかのアプリを使っている間も、心拍とタイマーを画面のすみに小さく出す。
-/// 設定でオンにしたときだけ動く。ホームに戻ると自動で小窓になる。
-/// 心拍は HeartRateManager から直接受け取り、絵は iPhone 側で描く（裏では画面の JavaScript が止まるため）。
+/// 設定でオンにしたときだけ動く。心拍計かタイマーがあるときだけ、ホームに戻ると自動で小窓になる。
+/// 心拍と接続状態は HeartRateManager から直接受け取り、絵は iPhone 側で描く（裏では画面の JavaScript が止まるため）。
+/// 小窓の中では音は鳴らさない（タイマーの声・音は画面側の担当。裏では鳴らないことがある）。
+///
+/// 審査などで小窓を外したいときは、ビルド時に NO_PIP を付ける（ios/disable-pip.sh）。
+/// そのときは supported が false になり、設定に小窓の項目も出ない。
 final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
     struct Athlete { let id: String; let name: String; let max: Double }
     struct TimerState {
         let mode: String; let acc: Double; let startAt: Double; let running: Bool
         let total: Double; let work: Double; let rest: Double; let sets: Int; let people: Int
     }
+    /// 心拍計ごとの最新の状態
+    private struct Live { var bpm = 0; var at: Date?; var contact: Bool?; var state = "connecting" }
 
-    private(set) var enabled = false
+    /// 画面（JavaScript）に状態を知らせる
+    var onEvent: (([String: Any]) -> Void)?
+
+    private var enabled = false            // 設定のオン・オフ
     private var athletes: [Athlete] = []
     private var timer: TimerState?
-    private var latest: [String: (bpm: Int, at: Date)] = [:]
+    private var live: [String: Live] = [:]
 
     private let host = UIView()
     private let layer = AVSampleBufferDisplayLayer()
     private var pip: AVPictureInPictureController?
+    private var possibleObs: NSKeyValueObservation?
     private var tick: Timer?
+    private var tickInterval: TimeInterval = 0
+    private var audioActive = false
+    private var savedAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+    private var lastError: String?
     private let size = CGSize(width: 640, height: 360)
 
-    static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+    static var supported: Bool {
+        #if NO_PIP
+        return false
+        #else
+        return AVPictureInPictureController.isPictureInPictureSupported()
+        #endif
+    }
+
+    /// 心拍計もタイマーもないときは小窓を出さない
+    private var hasContent: Bool { !athletes.isEmpty || timer != nil }
+    private var prepared: Bool { enabled && hasContent }
+    private var isActive: Bool { pip?.isPictureInPictureActive == true }
 
     /// 画面に置く（小窓の元になる見えない小さな板）
     func attach(to view: UIView) {
@@ -35,18 +60,27 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         layer.videoGravity = .resizeAspect
         host.layer.addSublayer(layer)
         view.addSubview(host)
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(audioInterrupted(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        nc.addObserver(self, selector: #selector(mediaReset), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
     }
 
     // MARK: - 画面（JavaScript）から
 
     func configure(_ body: [String: Any]) {
-        let on = (body["on"] as? Bool) ?? false
+        let on = ((body["on"] as? Bool) ?? false) && Self.supported
         athletes = ((body["athletes"] as? [[String: Any]]) ?? []).prefix(30).compactMap { d in
             guard let id = d["id"] as? String, !id.isEmpty else { return nil }
             let name = String((d["name"] as? String ?? "名無し").prefix(20))
-            let max = (d["max"] as? NSNumber)?.doubleValue ?? 190
-            return Athlete(id: id, name: name, max: (60...300).contains(max) ? max : 190)
+            let mx = (d["max"] as? NSNumber)?.doubleValue ?? 190
+            return Athlete(id: id, name: name, max: (60...300).contains(mx) ? mx : 190)
         }
+        // 使わなくなった心拍計の記録は捨てる
+        let ids = Set(athletes.map { $0.id })
+        live = live.filter { ids.contains($0.key) }
         if let t = body["timer"] as? [String: Any], let mode = t["mode"] as? String {
             let n = { (k: String) in (t[k] as? NSNumber)?.doubleValue ?? 0 }
             timer = TimerState(mode: mode, acc: n("acc"), startAt: n("startAt"), running: (t["running"] as? Bool) ?? false,
@@ -55,54 +89,151 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         } else {
             timer = nil
         }
-        if on != enabled { on ? start() : stop() } else if enabled { render() }
+        enabled = on
+        update()
+    }
+
+    /// 手動で小窓を出す（設定の「いま小窓を出す」）
+    func startNow() {
+        guard prepared, let c = pip else { lastError = "心拍計かタイマーがあるときに出せます"; report(); return }
+        guard c.isPictureInPicturePossible else { lastError = "いまは小窓を出せません。少し待ってからもう一度お試しください"; report(); return }
+        render()
+        c.startPictureInPicture()
     }
 
     /// 心拍計から届いた心拍（裏にいても届く）
-    func heartRate(id: String, bpm: Int) {
-        latest[id] = (bpm, Date())
+    func heartRate(id: String, bpm: Int, contact: Bool?) {
+        var l = live[id] ?? Live()
+        l.bpm = bpm; l.at = Date(); l.contact = contact; l.state = "connected"
+        live[id] = l
     }
 
-    // MARK: - オン・オフ
+    /// 心拍計の接続状態（connecting / connected / reconnecting / forgotten）
+    func connection(id: String, state: String) {
+        if state == "forgotten" { live.removeValue(forKey: id); return }
+        var l = live[id] ?? Live()
+        l.state = state
+        live[id] = l
+    }
 
-    private func start() {
-        guard Self.supported else { return }
-        enabled = true
-        // 小窓には「再生中」の音声セッションが要る。ほかのアプリの音楽は止めない
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
-        if pip == nil {
-            let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
-            let c = AVPictureInPictureController(contentSource: source)
-            c.delegate = self
-            c.canStartPictureInPictureAutomaticallyFromInline = true   // ホームに戻ると自動で小窓に
-            c.requiresLinearPlayback = true                             // 早送りボタンを出さない
-            pip = c
+    // MARK: - 準備・片付け
+
+    /// 設定と中身に合わせて、音声セッション・小窓・描く間隔をそろえる
+    private func update() {
+        if prepared {
+            if !audioActive { activateAudio() }
+            if pip == nil { makeController() }
+            pip?.canStartPictureInPictureAutomaticallyFromInline = audioActive
+        } else {
+            pip?.canStartPictureInPictureAutomaticallyFromInline = false
+            if isActive { pip?.stopPictureInPicture() }
+            if !enabled { teardown() } else { deactivateAudio() }
         }
-        render()
-        tick?.invalidate()
-        tick = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.render() }
-        RunLoop.main.add(tick!, forMode: .common)
+        retime()
+        report()
     }
 
-    private func stop() {
-        enabled = false
-        tick?.invalidate(); tick = nil
-        if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+    private func makeController() {
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
+        let c = AVPictureInPictureController(contentSource: source)
+        c.delegate = self
+        c.requiresLinearPlayback = true   // 早送りボタンを出さない
+        possibleObs = c.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.report() }
+        }
+        pip = c
+        render()
+    }
+
+    private func teardown() {
+        possibleObs = nil
+        if isActive { pip?.stopPictureInPicture() }
         pip = nil
         layer.flushAndRemoveImage()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        live.removeAll()
+        deactivateAudio()
     }
 
-    /// アプリに戻ってきたら小窓は閉じる
-    func appBecameActive() {
-        if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+    /// 描く間隔：小窓を出しているとき 0.5 秒、アプリを開いていて準備中は 2 秒（自動で出すための絵を用意）、それ以外は描かない
+    private func retime() {
+        let app = UIApplication.shared.applicationState
+        let want: TimeInterval = !prepared ? 0 : isActive ? 0.5 : app == .active ? 2 : 0
+        guard want != tickInterval else { return }
+        tick?.invalidate(); tick = nil
+        tickInterval = want
+        guard want > 0 else { return }
+        let t = Timer(timeInterval: want, repeats: true) { [weak self] _ in self?.render() }
+        RunLoop.main.add(t, forMode: .common)
+        tick = t
+    }
+
+    private func report() {
+        var ev: [String: Any] = ["type": "pipState", "supported": Self.supported, "on": enabled, "content": hasContent,
+                                 "possible": pip?.isPictureInPicturePossible ?? false, "active": isActive, "audio": audioActive]
+        if let e = lastError { ev["error"] = e }
+        onEvent?(ev)
+    }
+
+    // MARK: - 音声セッション（小窓には「再生中」の音声セッションが要る）
+
+    private func activateAudio() {
+        let s = AVAudioSession.sharedInstance()
+        if savedAudio == nil { savedAudio = (s.category, s.mode, s.categoryOptions) }
+        do {
+            try s.setCategory(.playback, mode: .default, options: [.mixWithOthers])   // ほかのアプリの音楽は止めない
+            try s.setActive(true)
+            audioActive = true
+            lastError = nil
+        } catch {
+            audioActive = false
+            lastError = "小窓の準備ができませんでした（音声の設定）"
+            NSLog("PiP audio session error: \(error)")
+        }
+    }
+
+    /// 元の音声の設定に戻す（マナーモードの扱いも元どおりになる）
+    private func deactivateAudio() {
+        let s = AVAudioSession.sharedInstance()
+        if audioActive {
+            do { try s.setActive(false, options: [.notifyOthersOnDeactivation]) } catch { NSLog("PiP audio deactivate error: \(error)") }
+            audioActive = false
+        }
+        if let o = savedAudio {
+            do { try s.setCategory(o.0, mode: o.1, options: o.2) } catch { NSLog("PiP audio restore error: \(error)") }
+            savedAudio = nil
+        }
+    }
+
+    @objc private func audioInterrupted(_ n: Notification) {
+        guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began { audioActive = false }
+        else if prepared {   // 電話などが終わったら準備し直す
+            activateAudio()
+            pip?.canStartPictureInPictureAutomaticallyFromInline = audioActive
+            report()
+        }
+    }
+
+    @objc private func mediaReset() {
+        audioActive = false; savedAudio = nil
+        possibleObs = nil; pip = nil
+        update()
+    }
+
+    // MARK: - アプリの出入り
+
+    @objc private func appWillResign() { if prepared { render() } }   // 自動で小窓になる直前に新しい絵を用意
+    @objc private func appDidEnterBackground() { retime() }
+    @objc private func appDidBecomeActive() {
+        if isActive { pip?.stopPictureInPicture() }   // アプリに戻ったら小窓は閉じる
+        retime(); report()
     }
 
     // MARK: - 描く
 
     private func render() {
-        guard enabled else { return }
+        guard prepared else { return }
         if layer.status == .failed { layer.flush() }
         guard let sample = makeFrame() else { return }
         layer.enqueue(sample)
@@ -112,6 +243,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         UIColor(red: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
     }
     private static let textColor = color(0x351927)
+    private static let mutedColor = color(0x8a6f7b)
     private static let zoneColors: [UInt32] = [0xffffff, 0x74bdf5, 0x6ad6a3, 0xffd84a, 0xffa766, 0xff7ba3]
 
     private static func zone(_ bpm: Int, _ max: Double) -> Int {
@@ -191,9 +323,19 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         return sb
     }
 
-    private func text(_ s: String, _ font: UIFont, _ color: UIColor, in r: CGRect, align: NSTextAlignment = .left) {
+    /// 枠に収まるように文字を小さくして書く（1時間以上のタイマーや「（とめています）」でも切れない）
+    private func text(_ s: String, size: CGFloat, weight: UIFont.Weight, mono: Bool = false, _ color: UIColor,
+                      in r: CGRect, align: NSTextAlignment = .left, minSize: CGFloat = 10) {
         let p = NSMutableParagraphStyle(); p.alignment = align; p.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: p]
+        var fs = size
+        var attrs: [NSAttributedString.Key: Any] = [:]
+        while true {
+            let font = mono ? UIFont.monospacedDigitSystemFont(ofSize: fs, weight: weight) : UIFont.systemFont(ofSize: fs, weight: weight)
+            attrs = [.font: font, .foregroundColor: color, .paragraphStyle: p]
+            let sz = (s as NSString).size(withAttributes: attrs)
+            if (sz.width <= r.width && sz.height <= r.height) || fs <= minSize { break }
+            fs = max(minSize, fs * 0.92)
+        }
         let hgt = (s as NSString).size(withAttributes: attrs).height
         (s as NSString).draw(in: CGRect(x: r.minX, y: r.midY - hgt / 2, width: r.width, height: hgt + 2), withAttributes: attrs)
     }
@@ -204,14 +346,15 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         if let t = timerText() {
             let bar = CGRect(x: area.minX, y: area.minY, width: area.width, height: 96)
             t.bg.setFill(); UIBezierPath(roundedRect: bar, cornerRadius: 18).fill()
-            text(t.label, .systemFont(ofSize: 30, weight: .heavy), Self.textColor, in: bar.insetBy(dx: 18, dy: 0).divided(atDistance: bar.width * 0.55, from: .minXEdge).slice)
-            text(t.time, .monospacedDigitSystemFont(ofSize: 76, weight: .heavy), Self.textColor,
-                 in: bar.insetBy(dx: 18, dy: 0).divided(atDistance: bar.width * 0.45, from: .maxXEdge).slice, align: .right)
+            let inner = bar.insetBy(dx: 16, dy: 6)
+            let split = inner.divided(atDistance: inner.width * 0.5, from: .minXEdge)
+            text(t.label, size: 30, weight: .heavy, Self.textColor, in: split.slice.insetBy(dx: 0, dy: 4))
+            text(t.time, size: 76, weight: .heavy, mono: true, Self.textColor, in: split.remainder, align: .right)
             area = CGRect(x: area.minX, y: bar.maxY + 10, width: area.width, height: area.maxY - bar.maxY - 10)
         }
         let list = athletes
         guard !list.isEmpty else {
-            text("心拍計がつながっていません", .systemFont(ofSize: 30, weight: .bold), Self.color(0x8a6f7b), in: area, align: .center)
+            if timer == nil { text("心拍計がつながっていません", size: 30, weight: .bold, Self.mutedColor, in: area, align: .center) }
             return
         }
         // 選手の数に合わせて、なるべく大きなマスに並べる
@@ -229,17 +372,31 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         let now = Date()
         for (i, a) in list.enumerated() {
             let cell = CGRect(x: area.minX + CGFloat(i % cols) * cw, y: area.minY + CGFloat(i / cols) * ch, width: cw, height: ch).insetBy(dx: 4, dy: 4)
-            var bpm = 0
-            if let l = latest[a.id], now.timeIntervalSince(l.at) <= 5 { bpm = l.bpm }
+            let l = live[a.id] ?? Live()
+            // 画面のタイルと同じ判定：つながっていない・5秒以上届かない → 「--」と状態の文字
+            let connected = l.state == "connected"
+            let fresh = l.at.map { now.timeIntervalSince($0) <= 5 } ?? false
+            let bpm = connected && fresh ? l.bpm : 0
+            var note = ""
+            if !connected { note = l.state == "reconnecting" ? "再接続中" : "接続中" }
+            else if l.at == nil { note = "信号待ち" }
+            else if !fresh { note = "信号なし" }
+            else if l.contact == false { note = "ズレてる？" }
             let z = Self.zone(bpm, a.max)
             let bg = bpm == 0 ? Self.color(0xddd5f0) : Self.color(Self.zoneColors[z])
             bg.setFill(); UIBezierPath(roundedRect: cell, cornerRadius: min(18, cell.height / 5)).fill()
-            let nameH = max(14, min(30, cell.height * 0.24))
-            text(a.name, .systemFont(ofSize: nameH, weight: .bold), Self.textColor,
-                 in: CGRect(x: cell.minX + 10, y: cell.minY + 4, width: cell.width - 20, height: nameH * 1.3), align: .center)
-            let bpmRect = CGRect(x: cell.minX + 6, y: cell.minY + nameH * 1.3, width: cell.width - 12, height: cell.height - nameH * 1.3 - 4)
-            let size = max(18, min(bpmRect.height * 0.8, bpmRect.width / 2.4))
-            text(bpm > 0 ? "\(bpm)" : "--", .monospacedDigitSystemFont(ofSize: size, weight: .heavy), Self.textColor, in: bpmRect, align: .center)
+            let nameH = max(12, min(30, cell.height * 0.22))
+            text(a.name, size: nameH, weight: .bold, Self.textColor,
+                 in: CGRect(x: cell.minX + 8, y: cell.minY + 4, width: cell.width - 16, height: nameH * 1.3), align: .center)
+            let noteH = note.isEmpty ? 0 : max(10, min(22, cell.height * 0.16))
+            let bpmRect = CGRect(x: cell.minX + 6, y: cell.minY + nameH * 1.3 + 2, width: cell.width - 12,
+                                 height: cell.height - nameH * 1.3 - noteH * 1.3 - 6)
+            text(bpm > 0 ? "\(bpm)" : "--", size: max(16, bpmRect.height * 0.85), weight: .heavy, mono: true,
+                 bpm > 0 ? Self.textColor : Self.mutedColor, in: bpmRect, align: .center)
+            if !note.isEmpty {
+                text(note, size: noteH, weight: .bold, Self.textColor,
+                     in: CGRect(x: cell.minX + 6, y: cell.maxY - noteH * 1.3 - 4, width: cell.width - 12, height: noteH * 1.3), align: .center)
+            }
         }
     }
 
@@ -254,8 +411,19 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
     func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
                                     completion completionHandler: @escaping () -> Void) { completionHandler() }
 
-    // MARK: - AVPictureInPictureControllerDelegate
+    // MARK: - AVPictureInPictureControllerDelegate（開始・失敗・停止）
 
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
+        lastError = nil; retime(); report()
+    }
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        NSLog("PiP failed to start: \(error)")
+        lastError = "小窓を出せませんでした"
+        retime(); report()
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        retime(); report()   // 小窓を閉じたら、裏では描かない
+    }
     func pictureInPictureController(_ c: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         completionHandler(true)

@@ -497,7 +497,7 @@
           <button id="tStart" class="primary">▶ スタート</button>
         </div>
       </div>
-      <p class="tHint">スタートと練習の始まりで「スタート！」、残り5秒で「5秒！」と声が出ます。休憩の始まりと残り3秒は「ピッ」、終わりはホイッスル（マナーモードだと鳴りません）。</p>
+      <p class="tHint">スタートと練習の始まりで「スタート！」、残り5秒で「5秒！」と声が出ます。休憩の始まりと残り3秒は「ピッ」、終わりはホイッスル（<span id="tHintSilent">マナーモードだと鳴りません</span>）。</p>
     </div>
   </section>
 
@@ -572,8 +572,13 @@
   <div class="cloudBox" id="pipBox" hidden>
     <div class="cbHead"><span class="mi">🪟</span><span class="cbT">ほかのアプリを使うとき小窓で表示</span>
       <button type="button" class="sw" id="pipBtn" role="switch" aria-checked="false" aria-label="ほかのアプリを使うとき小窓で表示"><span></span></button></div>
-    <div class="cbNote">ホームに戻ったりほかのアプリを開いたりすると、心拍とタイマーが画面のすみに小さく出ます。小窓は指で動かしたり、端に寄せてしまったりできます。
-      オンの間は、マナーモードでもタイマーの音が鳴ります。</div>
+    <div class="cbNote">心拍計かタイマーがあるとき、ホームに戻ったりほかのアプリを開いたりすると、心拍とタイマーが画面のすみに小さく出ます。小窓は指で動かしたり、端に寄せてしまったりできます。
+      ほかのアプリを使っている間は、タイマーの声や音は鳴らないことがあります（小窓の表示は続きます）。</div>
+    <div class="cbState" id="pipState" role="status"></div>
+    <div class="cbHead"><span class="mi">🔔</span><span class="cbT">小窓オンの間もタイマーの音を鳴らす</span>
+      <button type="button" class="sw" id="pipSoundBtn" role="switch" aria-checked="true" aria-label="小窓オンの間もタイマーの音を鳴らす"><span></span></button></div>
+    <div class="cbNote" id="pipSoundNote"></div>
+    <div class="row" style="margin-top:6px"><button type="button" id="pipStartBtn">🪟 いま小窓を出す</button></div>
   </div>
   <div class="secTitle" style="margin-top:16px">タイルの色（最大心拍数に対する割合）</div>
   <div class="zLegend">
@@ -731,6 +736,7 @@ window.__nativeHR = (ev) => {
     case "cloudItem": if (cloud.on) cloudReceive(ev.name, ev.json); break;
     case "cloudItemFailed": cloud.waiting.delete(ev.name); break;
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
+    case "pipState": if (window.__pipState) window.__pipState(ev); break;
     case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「Heartレートモニター」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
@@ -2035,6 +2041,7 @@ function exitPocket() {
 const TIMER_KEY = "hrTeamMonitor.timer.v1";
 const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, sets: 8, people: 1 },
   (() => { try { return JSON.parse(localStorage.getItem(TIMER_KEY) || "{}"); } catch { return {}; } })());
+let timerMuted = false;   // アプリ版で「小窓オンの間もタイマーの音を鳴らす」をオフにしたとき true
 let timer = null;   // { mode, acc, startAt, running, total, work, rest, sets, lastKey, lastLeft, done }
 let audioCtx = null;
 function unlockAudio() {
@@ -2050,6 +2057,7 @@ function unlockAudio() {
 // 声で読み上げる（「5秒」など）
 let speakReady = false;
 function speak(text) {
+  if (timerMuted) return;
   try {
     if (!window.speechSynthesis) return;
     speechSynthesis.cancel();
@@ -2061,7 +2069,7 @@ function speak(text) {
   } catch {}
 }
 function beep(freq = 880, dur = 0.15, times = 1) {
-  if (!audioCtx) return;
+  if (!audioCtx || (timerMuted && freq)) return;
   try {
     if (audioCtx.state !== "running") audioCtx.resume();
     for (let i = 0; i < times; i++) {
@@ -2075,7 +2083,7 @@ function beep(freq = 880, dur = 0.15, times = 1) {
 }
 // 審判のホイッスル風の音（高い音をコロコロ揺らし、息の音を少し混ぜる）
 function whistle(dur = 1.4) {
-  if (!audioCtx) return;
+  if (!audioCtx || timerMuted) return;
   try {
     if (audioCtx.state !== "running") audioCtx.resume();
     const t0 = audioCtx.currentTime + 0.02, t1 = t0 + dur;
@@ -2131,6 +2139,7 @@ for (const k in VOICE_WAV) voicePcm[k] = wavToPcm(VOICE_WAV[k]);
 // 声を鳴らす。鳴らせたら true。tap = ボタンを押した直後（音の準備中でもすぐ鳴らしてよい）
 // 画面が裏にある・音が止まっているときは鳴らさない（あとから遅れて鳴るのを防ぐ）
 function playVoice(name, tap = false) {
+  if (timerMuted) return true;   // 音を消しているときは、ビープなどの代わりの音も鳴らさない
   try {
     if (!audioCtx || document.hidden || !voicePcm[name]) return false;
     if (audioCtx.state !== "running") { if (!tap) return false; audioCtx.resume(); }
@@ -2223,7 +2232,7 @@ function timerTick() {
       else if (v.cls === "rest") { beep(660, 0.5, 2); flash(); }
     }
     timer.lastKey = v.key;
-    if (v.key === "end") { timer.acc = tElapsed(); timer.running = false; timerTick(); return; }
+    if (v.key === "end") { timer.acc = tElapsed(); timer.running = false; timerTick(); pipSync(); return; }
   } else if (v.left === 5 && v.left !== timer.lastLeft) { if (!playVoice("five") && !document.hidden) speak("5秒"); }   // 残り5秒：「5秒！」（鳴らせないときは端末の読み上げ）
   else if (v.left && v.left <= 3 && v.left !== timer.lastLeft) beep(880, 0.08);   // 残り3・2・1秒
   timer.lastLeft = v.left;
@@ -2234,11 +2243,11 @@ function startTimer(mode) {
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
   if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets, people: tSet.people });
-  if (typeof pipSync === "function" && pipOn) pipSync();
+  pipSync();
   startCue(true);   // どのタイマーも「スタート！」（最初の timerTick では鳴らさないので重ならない）
   timerTick(); layoutGrid();
 }
-function closeTimer() { stopVoice(); timer = null; $("tbar").className = ""; $("pkTimer").hidden = true; paintTimerView(null); layoutGrid(); }
+function closeTimer() { stopVoice(); timer = null; $("tbar").className = ""; $("pkTimer").hidden = true; paintTimerView(null); layoutGrid(); pipSync(); }
 
 // タイマー画面：まるい残り時間・セット・次の予告。動いていないときは設定を出す
 const RING_LEN = 2 * Math.PI * 88;
@@ -2330,9 +2339,9 @@ $("tPlay").onclick = () => {
     timer.startAt = Date.now(); timer.running = true;
     if (again) startCue(true);
   }
-  timerTick();
+  timerTick(); pipSync();   // 一時停止・再開・もう一度：小窓にもすぐ伝える
 };
-$("tReset").onclick = () => { if (!timer) return; stopVoice(); timer.acc = 0; timer.startAt = Date.now(); timer.lastKey = null; timer.lastLeft = null; timerTick(); };
+$("tReset").onclick = () => { if (!timer) return; stopVoice(); timer.acc = 0; timer.startAt = Date.now(); timer.lastKey = null; timer.lastLeft = null; timerTick(); pipSync(); };
 $("tClose").onclick = closeTimer;
 
 // 上の「測定中 3人 ｜ 信号なし 1人」：実際の受信状態を数える
@@ -2392,11 +2401,12 @@ if (NATIVE) {
 }
 // ---- 小窓（ピクチャ・イン・ピクチャ）：ほかのアプリを使っている間も心拍とタイマーを出す（アプリ版のみ） ----
 // 裏では画面の JavaScript が止まるので、選手（心拍計）とタイマーの設定を iPhone 側に渡しておき、絵は iPhone 側で描く
-const PIP_KEY = "hrTeamMonitor.pip.v1";
-let pipOn = false;
+const PIP_KEY = "hrTeamMonitor.pip.v1", PIP_SOUND_KEY = "hrTeamMonitor.pipSound.v1";
+let pipOn = false, pipSound = true, pipInfo = null;
+// 小窓をオンにしてもタイマーの音を鳴らすか（オンの間は音声の設定が「再生」になり、マナーモードでも鳴るため）
+function applyTimerMute() { timerMuted = NATIVE && pipOn && !pipSound; if (timerMuted) stopVoice(); }
 function pipSync() {
-  if (!NATIVE) return;
-  if (!pipOn) { native({ cmd: "pip", on: false }); return; }
+  if (!NATIVE || !pipOn) return;
   const list = [];
   for (const a of athletes.values()) if (a.device && a.device.native && a.device.id)
     list.push({ id: String(a.device.id), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) });
@@ -2405,25 +2415,52 @@ function pipSync() {
   native({ cmd: "pip", on: true, athletes: list, timer: t || null });
 }
 function renderPip() {
-  const b = $("pipBtn");
-  b.setAttribute("aria-checked", pipOn ? "true" : "false");
-  b.classList.toggle("on", pipOn);
+  if (!NATIVE) return;
+  const sw = (id, on) => { const b = $(id); b.setAttribute("aria-checked", on ? "true" : "false"); b.classList.toggle("on", on); };
+  sw("pipBtn", pipOn); sw("pipSoundBtn", pipSound);
+  const i = pipInfo || {};
+  const st = $("pipState");
+  st.classList.toggle("bad", !!(pipOn && i.error));
+  st.textContent = !pipOn ? "オフ"
+    : i.error ? "⚠ " + i.error
+    : !i.content ? "心拍計をつなぐかタイマーを始めると、小窓を出せるようになります"
+    : i.active ? "小窓を表示しています"
+    : i.possible ? "準備OK：ホームに戻ると小窓が出ます"
+    : "準備しています…";
+  $("pipStartBtn").disabled = !(pipOn && i.content && i.possible && !i.active);
+  $("pipSoundBtn").disabled = !pipOn;
+  $("pipSoundNote").textContent = !pipOn ? "小窓をオンにしたときの設定です"
+    : pipSound ? "小窓オンの間は、マナーモードでもタイマーの音が鳴ることがあります"
+    : "小窓オンの間は、タイマーの声・音を鳴らしません";
+  $("tHintSilent").textContent = !pipOn ? "マナーモードだと鳴りません"
+    : pipSound ? "小窓オンの間は、マナーモードでも鳴ることがあります" : "小窓オンの間は、音を消しています";
 }
 if (NATIVE) {
   window.__pipSupported = (ok) => {
     $("pipBox").hidden = !ok;
-    if (!ok && pipOn) { pipOn = false; pipSync(); }
+    if (!ok && pipOn) { pipOn = false; applyTimerMute(); native({ cmd: "pip", on: false }); renderPip(); }
   };
+  window.__pipState = (ev) => { pipInfo = ev; renderPip(); };
   native({ cmd: "pipSupported" });
   pipOn = localStorage.getItem(PIP_KEY) === "on";
-  renderPip();
+  pipSound = localStorage.getItem(PIP_SOUND_KEY) !== "off";
+  applyTimerMute(); renderPip();
   $("pipBtn").onclick = () => {
     pipOn = !pipOn;
     try { localStorage.setItem(PIP_KEY, pipOn ? "on" : "off"); } catch {}
-    renderPip(); pipSync();
-    toast(pipOn ? "小窓をオンにしました。ホームに戻ると心拍とタイマーが小さく出ます" : "小窓をオフにしました");
+    applyTimerMute();
+    if (pipOn) { native({ cmd: "sync" }); pipSync(); } else { pipInfo = null; native({ cmd: "pip", on: false }); }
+    renderPip();
+    toast(pipOn ? "小窓をオンにしました。心拍計かタイマーがあるとき、ホームに戻ると小さく出ます" : "小窓をオフにしました");
   };
-  // 選手の名前・タイマーの状態が変わってもすぐ届くよう、こまめに渡す（裏に回る直前にも渡す）
+  $("pipSoundBtn").onclick = () => {
+    if (!pipOn) return;
+    pipSound = !pipSound;
+    try { localStorage.setItem(PIP_SOUND_KEY, pipSound ? "on" : "off"); } catch {}
+    applyTimerMute(); renderPip();
+  };
+  $("pipStartBtn").onclick = () => { pipSync(); native({ cmd: "pipStart" }); };
+  // 選手の名前などが変わってもすぐ届くよう、こまめに渡す（裏に回る直前にも渡す）
   setInterval(() => { if (pipOn && !document.hidden) pipSync(); }, 2000);
   document.addEventListener("visibilitychange", () => { if (pipOn && document.hidden) pipSync(); });
   if (pipOn) pipSync();

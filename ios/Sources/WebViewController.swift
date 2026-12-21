@@ -59,7 +59,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         #endif
         view = webView
         heartRate.events = self
-        heartRate.onHeartRate = { [weak self] id, bpm in self?.pip.heartRate(id: id, bpm: bpm) }
+        heartRate.onHeartRate = { [weak self] id, bpm, contact in self?.pip.heartRate(id: id, bpm: bpm, contact: contact) }
+        heartRate.onState = { [weak self] id, state in self?.pip.connection(id: id, state: state) }
+        pip.onEvent = { [weak self] event in self?.emit(event) }
         pip.attach(to: webView)
         cloud.onEvent = { [weak self] event in self?.emit(event) }
     }
@@ -70,7 +72,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         // アプリに戻ってきたら、画面側に「裏でためた記録を取りに来て」と知らせる
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.pip.appBecameActive()
             self?.webView.evaluateJavaScript("window.__appResumed && window.__appResumed()", completionHandler: nil)
         }
     }
@@ -100,6 +101,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
             emit(["type": "samples", "samples": heartRate.samples(since: since)])
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
+        case "pipStart": pip.startNow()
         case "cloudStart": cloud.start()
         case "cloudStop": cloud.stop()
         case "cloudGet": if let name = body["name"] as? String { cloud.get(name) }

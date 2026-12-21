@@ -19,8 +19,9 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private let namesKey = "hr.peripheralNames"
 
     weak var events: HeartRateEvents?
-    /// 心拍が届くたびに呼ぶ（小窓用。裏にいても呼ばれる）
-    var onHeartRate: ((String, Int) -> Void)?
+    /// 心拍が届くたび・接続状態が変わるたびに呼ぶ（小窓用。裏にいても呼ばれる）
+    var onHeartRate: ((String, Int, Bool?) -> Void)?
+    var onState: ((String, String) -> Void)?
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]   // つないでいる（つなごうとしている）心拍計
     private var discovered: [UUID: CBPeripheral] = [:]    // 探して見つかった心拍計
@@ -50,6 +51,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     }
 
     private func emitState(_ id: UUID, _ state: String) {
+        onState?(id.uuidString, state)
         events?.emit(["type": "state", "id": id.uuidString,
                       "name": displayName(peripherals[id], id), "state": state])
     }
@@ -122,6 +124,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         names.removeValue(forKey: idString)
         save()
         if let p = peripherals.removeValue(forKey: id) { central.cancelPeripheralConnection(p) }
+        onState?(idString, "forgotten")
         events?.emit(["type": "state", "id": idString, "state": "forgotten"])
     }
 
@@ -193,7 +196,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
             return
         }
         guard ch.uuid == Self.hrMeasurement, let m = Self.parse(data) else { return }
-        onHeartRate?(id, m.bpm)
+        onHeartRate?(id, m.bpm, m.contact)
         if recording {
             samples.append([Date().timeIntervalSince1970 * 1000, id, m.bpm])
         }

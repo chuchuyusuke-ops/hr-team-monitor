@@ -20,6 +20,9 @@ on:
       upload:
         description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ。どちらも送らない。作業ブランチでも動く）"
         default: "yes"
+      pip:
+        description: "小窓（ピクチャ・イン・ピクチャ）を入れる（no＝外したアプリを作る。審査で問題になったとき用）"
+        default: "yes"
 
 concurrency:
   group: testflight
@@ -37,6 +40,7 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      PIP: ${{ github.event.inputs.pip == 'no' && 'no' || 'yes' }}
       UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status') && github.event.inputs.upload || 'yes' }}
     steps:
       - name: Check secrets
@@ -63,6 +67,7 @@ jobs:
           brew install xcodegen
           # アプリに入れるページ（本体・プライバシーポリシー・サポート）
           mkdir -p ios/www && cp index.html privacy.html support.html favicon.png ios/www/
+          if [ "$PIP" = "no" ]; then sh ios/disable-pip.sh; fi
           cd ios && xcodegen generate
           # ビルド番号は毎回増やす（TestFlight は同じ番号を受け付けない）
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
