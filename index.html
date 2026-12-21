@@ -153,7 +153,11 @@
   .tile .stTxt { font-weight: 800; color: #b06a00; white-space: nowrap; }
   .tile .stTxt.bad { color: #c8203f; } .tile .stTxt.wait { color: #6a5a8a; }
   .tile .rc { min-height: 0; padding: .3em .9em; font-size: 1em; border: 1.5px solid #9d8fc4; color: #4b3c78; background: #fff; }
-  .tile .extra { position: absolute; right: 10px; bottom: 6px; font-size: clamp(9px, 5cqw, 12px); color: #6f5864; white-space: nowrap; z-index: 2; }
+  .tile .x { position: absolute; right: 6px; bottom: 5px; z-index: 3; width: 30px; height: 30px; min-height: 0; padding: 0;
+             border-radius: 999px; border: 1.5px solid rgba(53,25,39,.18); background: rgba(255,255,255,.8); box-shadow: none;
+             color: #6f5864; font-size: 14px; font-weight: 800; line-height: 1; }
+  .tile .x.armed { width: auto; padding: 0 12px; background: #F52268; border-color: #F52268; color: #fff; }
+  .tile .extra { position: absolute; right: 44px; bottom: 6px; font-size: clamp(9px, 5cqw, 12px); color: #6f5864; white-space: nowrap; z-index: 2; }
   .tile canvas { width: 100%; height: 24cqh; display: block; flex: none; position: relative; z-index: 2; }
   .tile.off canvas { opacity: .35; }
   @container (max-height: 150px) { .tile canvas { display: none; } .tile .extra { display: none; } }
@@ -233,7 +237,9 @@
   .tCtrl button { flex: 1; min-height: 60px; font-size: 20px; border-radius: 999px; }
   .tCtrl #tvPlay { flex: 1.3; }
   .tCtrl .ghost { color: var(--text); border-color: #ddd0d6; }
-  #tvClose { align-self: center; width: auto; border: none; background: none; color: var(--muted); font-size: 14px; }
+  .tLinks { display: flex; justify-content: center; gap: 18px; flex-wrap: wrap; }
+  .tLinks button { width: auto; min-height: 36px; padding: 4px 6px; border: none; background: none; box-shadow: none; color: var(--muted); font-size: 14px; }
+  .tLinks button[hidden], #tStart[hidden] { display: none; }
   .tCard { background: #fff; border: 1.5px solid var(--line); border-radius: 22px; padding: 14px 16px; }
   .tCard label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); font-weight: 700; }
   .tCard input { width: 100%; padding: 10px 12px; border-radius: 14px; border: 2px solid var(--line); background: #fffafb;
@@ -470,11 +476,10 @@
         </div>
       </div>
       <div class="tNext" id="tNext"></div>
-      <div class="tCtrl" id="tCtrl" hidden>
-        <button class="primary" id="tvPlay">❚❚ 一時停止</button>
-        <button class="ghost" id="tvReset">↻ リセット</button>
+      <div class="tCtrl" id="tCtrl">
+        <button class="primary" id="tvPlay">▶ スタート</button>
       </div>
-      <button id="tvClose" hidden>✕ タイマーを終わって設定にもどる</button>
+      <div class="tLinks"><button id="tvReset" hidden>↻ リセット</button><button id="tvClose" hidden>✕ タイマーを終わって設定にもどる</button></div>
       <div id="tSetup">
         <div class="tCard">
           <div class="tPane" data-m="sw">
@@ -494,7 +499,7 @@
               <div><label id="ivSetsL" for="ivSets">セット数</label><input id="ivSets" type="number" min="1" max="99"></div>
             </div>
           </div>
-          <button id="tStart" class="primary">▶ スタート</button>
+          <button id="tStart" class="primary" hidden>▶ スタート</button>
         </div>
       </div>
       <p class="tHint">スタートと練習の始まりで「スタート！」、残り5秒で「5秒！」と声が出ます。休憩の始まりと残り3秒は「ピッ」、終わりはホイッスル（<span id="tHintSilent">マナーモードだと鳴りません</span>）。</p>
@@ -811,6 +816,7 @@ function createAthlete(key, defaultName, device) {
       </div>
       <canvas></canvas>
       <span class="extra"></span>
+      <button class="x" type="button" aria-label="この心拍計を画面から外す">✕</button>
     </div>`;
   const a = {
     key, device, el, bpm: 0, last: 0, history: [], battery: null, contact: null, connected: false,
@@ -824,6 +830,14 @@ function createAthlete(key, defaultName, device) {
   a.nameEl.onclick = () => editAthlete(a);
   a.nameEl.onkeydown = (e) => { if (e.key === "Enter") editAthlete(a); };
   a.rcEl.onclick = () => manualReconnect(a);
+  // ✕ → 「外す」の2回で画面から外す（1回目は確認。3秒で元に戻る）。選手の情報や記録は消えない
+  const x = el.querySelector(".x");
+  x.onclick = (e) => {
+    e.stopPropagation();
+    if (x.classList.contains("armed")) { removeAthlete(a); return; }
+    x.classList.add("armed"); x.textContent = "外す";
+    clearTimeout(x._t); x._t = setTimeout(() => { x.classList.remove("armed"); x.textContent = "✕"; }, 3000);
+  };
   athletes.set(key, a);
   renderEmpty();
   grid.appendChild(el);
@@ -2253,7 +2267,8 @@ function closeTimer() { stopVoice(); timer = null; $("tbar").className = ""; $("
 const RING_LEN = 2 * Math.PI * 88;
 function paintTimerView(v) {
   const run = !!timer;
-  $("tSetup").hidden = run; $("tCtrl").hidden = !run; $("tvClose").hidden = !run;
+  $("tSetup").hidden = run; $("tvClose").hidden = !run; $("tvReset").hidden = !run;
+  if (!run) $("tvPlay").textContent = "▶ スタート";   // スタートは上の大きなボタン（下までスクロールしなくてよい）
   document.querySelectorAll("#tSeg button").forEach((b) => { b.disabled = run && b.dataset.m !== timer.mode; b.classList.toggle("sel", b.dataset.m === (run ? timer.mode : tSet.mode)); });
   $("timerBtn").classList.toggle("timerOn", run);
   const wrap = $("ringWrap");
@@ -2324,7 +2339,7 @@ document.querySelectorAll("#tSetup .tPresets button[data-min]").forEach((b) => (
 document.querySelectorAll("#tSetup .tPeople button").forEach((b) => (b.onclick = () => { selectPeople(Number(b.dataset.p)); paintTimerView(null); }));
 ["cdMin", "cdSec", "ivWork", "ivRest", "ivSets"].forEach((id) => $(id).addEventListener("change", () => { if (!timer) { readTimerForm(); paintTimerView(null); } }));
 $("tStart").onclick = () => { readTimerForm(); startTimer(tSet.mode); };
-$("tvPlay").onclick = () => $("tPlay").onclick();
+$("tvPlay").onclick = () => { if (!timer) { readTimerForm(); startTimer(tSet.mode); } else $("tPlay").onclick(); };
 $("tvReset").onclick = () => $("tReset").onclick();
 $("tvClose").onclick = closeTimer;
 $("tLabel").onclick = $("tTime").onclick = openTimer;
