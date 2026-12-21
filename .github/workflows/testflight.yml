@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ／store＝App Store の掲載情報を見るだけ。どれも送らない。作業ブランチでも動く）"
+        description: "TestFlight に送る（no＝署名の確認だけ／status＝配布状況を見るだけ／store＝App Store の掲載情報を見るだけ／store-apply＝appstore/ の文とスクショを登録（審査には出さない）。どれもビルドは送らない。作業ブランチでも動く）"
         default: "yes"
       pip:
         description: "小窓（ピクチャ・イン・ピクチャ）を入れる（no＝外したアプリを作る。審査で問題になったとき用）"
@@ -32,7 +32,7 @@ jobs:
   upload:
     # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
     # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
-    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store'
+    if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store' || github.event.inputs.upload == 'store-apply'
     runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:
@@ -41,7 +41,7 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
       PIP: ${{ github.event.inputs.pip == 'no' && 'no' || 'yes' }}
-      UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store') && github.event.inputs.upload || 'yes' }}
+      UPLOAD: ${{ (github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store' || github.event.inputs.upload == 'store-apply') && github.event.inputs.upload || 'yes' }}
     steps:
       - name: Check secrets
         id: check
@@ -138,7 +138,7 @@ jobs:
               from collections import Counter
               print("テスター全体:", len(js.get("data", [])), "人", dict(Counter(x["attributes"].get("state") for x in js.get("data", []))))
               raise SystemExit(0)
-          if os.environ.get("UPLOAD") == "store":
+          if os.environ.get("UPLOAD") in ("store", "store-apply"):
               # App Store の掲載情報がどこまで入っているか（中身の文は出さず、入っているかどうかと文字数だけ）
               st, js = call("GET", "/v1/apps?filter[bundleId]=jp.hrteammonitor.app")
               a = js["data"][0]; app = a["id"]
@@ -188,8 +188,12 @@ jobs:
                   print("enable iCloud:", st, [e.get("detail") for e in js.get("errors", [])])
           PY
 
+      - name: Register App Store listing (appstore/metadata.json and screenshots)
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD == 'store-apply'
+        run: python3 appstore/apply.py
+
       - name: Archive (unsigned; signed at export with Apple's cloud certificate)
-        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && env.UPLOAD != 'store'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && !startsWith(env.UPLOAD, 'store')
         working-directory: ios
         run: |
           set -o pipefail
@@ -211,7 +215,7 @@ jobs:
           codesign -d --entitlements - "$APP" | head -40
 
       - name: Upload to TestFlight
-        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && env.UPLOAD != 'store'
+        if: steps.check.outputs.ready == 'true' && env.UPLOAD != 'status' && !startsWith(env.UPLOAD, 'store')
         working-directory: ios
         run: |
           set -o pipefail
