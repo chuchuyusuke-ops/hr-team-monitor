@@ -2,6 +2,7 @@
 name: HRTeam
 options:
   bundleIdPrefix: jp.hrteammonitor
+  developmentLanguage: ja   # App Store の「言語」を日本語に（前は英語と表示されていた）
   deploymentTarget:
     iOS: "15.0"
 targets:
@@ -20,6 +21,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: ぴこは～と
+        CFBundleDevelopmentRegion: ja
+        CFBundleLocalizations: [ja]
         CFBundleShortVersionString: "1.1"
         CFBundleVersion: "1"
         UILaunchScreen: {}
