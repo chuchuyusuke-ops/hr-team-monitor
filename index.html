@@ -117,7 +117,7 @@
   .tile.has-photo .bpm, .tile.has-photo .name, .tile.has-photo .pct { text-shadow: 0 0 4px #fff, 0 0 10px #fff; }
   .tile .in { position: absolute; inset: 0; display: flex; flex-direction: column;
               padding: clamp(6px, 6cqmin, 16px) clamp(8px, 6.5cqw, 18px) clamp(4px, 4cqmin, 10px); }
-  .tile .top { display: flex; align-items: center; gap: 6px; position: relative; z-index: 2; padding-right: 40cqw; min-height: 1.2em; }
+  .tile .top { display: flex; align-items: center; gap: 6px; position: relative; z-index: 3; padding-right: 40cqw; min-height: 1.2em; }
   .tile .avatar { display: none; flex: none; width: clamp(18px, 13cqw, 34px); aspect-ratio: 1; border-radius: 50%;
                   background: var(--accent) center/cover; box-shadow: 0 0 0 2px #fff; }
   .tile.has-photo .avatar { display: block; }
@@ -370,6 +370,14 @@
   .menuList { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .menuList button { width: 100%; text-align: left; min-height: 50px; display: flex; align-items: center; gap: 10px; font-size: 16px; }
   .menuList button .mi { width: 28px; text-align: center; font-size: 20px; }
+  #rosterList { margin: 8px 0; display: grid; gap: 6px; }
+  .rRow { display: flex; align-items: center; gap: 8px; border: 1.5px solid var(--line); border-radius: 14px; padding: 6px 8px; background: #fff; }
+  .rRow img, .rRow .rNo { width: 40px; height: 40px; object-fit: contain; flex: none; }
+  .rRow .rNo { display: grid; place-items: center; color: var(--accent); font-size: 22px; }
+  .rRow .rTxt { flex: 1; min-width: 0; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rRow .rTxt small { color: var(--muted); font-weight: 700; margin-left: 6px; }
+  .rRow button { min-height: 36px; padding: 4px 10px; font-size: 14px; }
+  .rosterForm { border-top: 1.5px dashed var(--line); margin-top: 8px; padding-top: 4px; }
   .proList { margin: 6px 0; padding-left: 1.3em; font-weight: 700; line-height: 1.8; }
   #proDlg .row button { flex: 1; }
   .cloudBox { margin-top: 12px; border: 1.5px solid var(--line); border-radius: 18px; padding: 10px 14px; background: #fff; }
@@ -544,6 +552,8 @@
 <dialog id="editDlg">
   <form method="dialog">
     <div class="dTitle">選手の設定</div>
+    <label for="fRoster">👥 チーム名簿から選ぶ（名前・年齢・キャラがまとめて入ります）</label>
+    <select id="fRoster"></select>
     <label for="fName">名前</label><input id="fName">
     <label for="fMax">最大心拍数（空欄なら 220 − 年齢 で推定。年齢も空欄なら仮に 190 で計算します）</label><input id="fMax" type="number" min="100" max="240">
     <label for="fAge">年齢</label><input id="fAge" type="number" min="5" max="100">
@@ -566,6 +576,7 @@
   <div class="dTitle">⚙ 設定・使い方</div>
   <div class="menuList">
     <button type="button" id="demoBtn"><span class="mi">🎮</span>デモで試す（心拍計なしで4人ぶん）</button>
+    <button type="button" id="rosterBtn"><span class="mi">👥</span>チーム名簿（選手の名前・年齢・キャラ）</button>
     <button type="button" id="menuPocket"><span class="mi">🌙</span>ポケットモード（画面を暗くして記録を続ける）</button>
     <button type="button" data-doc="support.html"><span class="mi">📘</span>使い方・サポート</button>
     <button type="button" data-doc="privacy.html"><span class="mi">🔒</span>プライバシーポリシー</button>
@@ -606,6 +617,21 @@
   </div>
   <p class="smallNote">最大心拍数とゾーンは推定値です。名前をタップすると、名前・最大心拍数・写真・キャラを設定できます。信号が止まると自動でつなぎ直します。</p>
   <div class="row"><button type="button" id="setClose" class="primary">閉じる</button></div>
+</dialog>
+
+<!-- チーム名簿：選手を登録しておき、心拍計ごとの設定で選ぶ -->
+<dialog id="rosterDlg">
+  <div class="dTitle">👥 チーム名簿</div>
+  <p class="smallNote" style="margin-top:4px">ここに登録した選手は、タイルの名前をタップした「選手の設定」で選べます。名簿はこの端末の中に保存します。</p>
+  <div id="rosterList"></div>
+  <div class="rosterForm">
+    <div class="secTitle" id="rFormTitle">選手を追加</div>
+    <label for="rName">名前</label><input id="rName" maxlength="30">
+    <label for="rAge">年齢</label><input id="rAge" type="number" min="5" max="100">
+    <label for="rChara">キャラ</label><select id="rChara"></select>
+    <div class="row"><button type="button" id="rCancel" hidden>やめる</button><button type="button" class="primary" id="rSave">＋ 名簿に追加</button></div>
+  </div>
+  <div class="row"><button type="button" id="rosterClose">閉じる</button></div>
 </dialog>
 
 <!-- iPhoneアプリ版：近くの心拍計を探す -->
@@ -934,6 +960,7 @@ function editAthlete(a) {
   $("fMax").value = p.maxHr || "";
   $("fAge").value = p.age || "";
   $("fChara").value = charaOf(p.chara);
+  fillRosterPick();
   let photo = p.photo || "";
   const showPrev = () => { $("fPhotoPrev").src = photo || "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="; };
   showPrev();
@@ -2581,6 +2608,61 @@ $("proRestoreBtn").onclick = () => { proRestore(); toast("購入を確認して�
 $("proRestoreBtn2").onclick = proRestore;
 $("proOpenBtn").onclick = () => { $("proWhat").textContent = ""; $("proMsg").textContent = ""; renderPro(); $("proDlg").showModal(); native({ cmd: "proLoad" }); };
 $("proClose").onclick = () => $("proDlg").close();
+
+// ---- チーム名簿（名前・年齢・キャラ）：設定から登録し、選手の設定で選ぶ ----
+const ROSTER_KEY = "hrTeamMonitor.roster.v1";
+let roster = (() => { try { const v = JSON.parse(localStorage.getItem(ROSTER_KEY) || "[]"); return Array.isArray(v) ? v.filter((x) => x && typeof x.name === "string") : []; } catch { return []; } })();
+const saveRoster = () => { try { localStorage.setItem(ROSTER_KEY, JSON.stringify(roster)); } catch { alert("保存できる容量を超えました"); } };
+const charaName = (c) => { const o = [...$("fChara").options].find((x) => x.value === c); return o && c ? o.textContent : ""; };
+let rEditing = null;   // 編集中の選手の id（null なら追加）
+$("rChara").innerHTML = $("fChara").innerHTML;
+function renderRoster() {
+  const box = $("rosterList");
+  box.innerHTML = roster.length ? "" : `<p class="smallNote">まだ登録していません。下の「選手を追加」から入れてください。</p>`;
+  for (const r of roster) {
+    const row = document.createElement("div"); row.className = "rRow";
+    const c = charaOf(r.chara), img = c && CHARA_IMG[c] ? `<img src="${CHARA_IMG[c][0]}" alt="">` : `<span class="rNo">♥</span>`;
+    row.innerHTML = `${img}<span class="rTxt"></span><button type="button">編集</button><button type="button" class="danger">消す</button>`;
+    row.querySelector(".rTxt").textContent = r.name;
+    if (r.age) { const sm = document.createElement("small"); sm.textContent = `${r.age}歳`; row.querySelector(".rTxt").appendChild(sm); }
+    const [ed, del] = row.querySelectorAll("button");
+    ed.onclick = () => { rEditing = r.id; $("rName").value = r.name; $("rAge").value = r.age || ""; $("rChara").value = c;
+                         $("rFormTitle").textContent = `「${r.name}」を編集`; $("rSave").textContent = "保存"; $("rCancel").hidden = false; $("rName").focus(); };
+    del.onclick = () => {
+      if (!confirm(`「${r.name}」を名簿から消しますか？\n（画面のタイル・これまでの記録は消えません）`)) return;
+      roster = roster.filter((x) => x.id !== r.id); saveRoster(); if (rEditing === r.id) resetRosterForm(); renderRoster();
+    };
+    box.appendChild(row);
+  }
+}
+function resetRosterForm() {
+  rEditing = null; $("rName").value = ""; $("rAge").value = ""; $("rChara").value = "";
+  $("rFormTitle").textContent = "選手を追加"; $("rSave").textContent = "＋ 名簿に追加"; $("rCancel").hidden = true;
+}
+$("rSave").onclick = () => {
+  const name = $("rName").value.trim();
+  if (!name) { toast("名前を入れてください"); $("rName").focus(); return; }
+  const age = $("rAge").value ? String(Math.max(5, Math.min(100, Math.round(Number($("rAge").value))))) : "";
+  const item = { id: rEditing || Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, age, chara: $("rChara").value };
+  const i = roster.findIndex((x) => x.id === item.id);
+  if (i >= 0) roster[i] = item; else roster.push(item);
+  saveRoster(); toast(i >= 0 ? `「${name}」を保存しました` : `「${name}」を名簿に追加しました`);
+  resetRosterForm(); renderRoster();
+};
+$("rCancel").onclick = resetRosterForm;
+$("rosterBtn").onclick = () => { $("setDlg").close(); resetRosterForm(); renderRoster(); $("rosterDlg").showModal(); };
+$("rosterClose").onclick = () => $("rosterDlg").close();
+// 選手の設定：名簿から選ぶと、名前・年齢・キャラを入れる（写真・最大心拍数はそのまま）
+function fillRosterPick() {
+  const sel = $("fRoster");
+  sel.innerHTML = roster.length ? `<option value="">（選ばない）</option>` : `<option value="">名簿はまだ空です（⚙ 設定 → チーム名簿）</option>`;
+  for (const r of roster) { const o = document.createElement("option"); o.value = r.id; o.textContent = r.name + (r.age ? `（${r.age}歳）` : ""); sel.appendChild(o); }
+  sel.disabled = !roster.length;
+  sel.onchange = () => {
+    const r = roster.find((x) => x.id === sel.value); if (!r) return;
+    $("fName").value = r.name; $("fAge").value = r.age || ""; $("fChara").value = charaOf(r.chara);
+  };
+}
 
 $("setClose").onclick = () => $("setDlg").close();
 $("menuPocket").onclick = () => { $("setDlg").close(); enterPocket(); };
