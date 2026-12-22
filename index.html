@@ -499,6 +499,7 @@
             <div class="tRow">
               <div><label id="ivWorkL" for="ivWork">練習（秒）</label><input id="ivWork" type="number" min="1" max="3600"></div>
               <div id="ivRestBox"><label for="ivRest">休憩（秒）</label><input id="ivRest" type="number" min="0" max="3600"></div>
+              <div id="ivSwapBox" style="display:none"><label for="ivSwap">交代（秒）</label><input id="ivSwap" type="number" min="0" max="600"></div>
               <div><label id="ivSetsL" for="ivSets">セット数</label><input id="ivSets" type="number" min="1" max="99"></div>
             </div>
           </div>
@@ -2087,7 +2088,7 @@ function exitPocket() {
 // ---- タイマー（ストップウォッチ・カウントダウン・インターバル） ----
 // 時刻（Date.now）から計算するので、画面が止まっていても時間はずれない
 const TIMER_KEY = "hrTeamMonitor.timer.v1";
-const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, sets: 8, people: 1 },
+const tSet = Object.assign({ mode: "sw", cdMin: 3, cdSec: 0, work: 30, rest: 30, swap: 0, sets: 8, people: 1 },
   (() => { try { return JSON.parse(localStorage.getItem(TIMER_KEY) || "{}"); } catch { return {}; } })());
 let timerMuted = false;   // アプリ版で「小窓オンの間もタイマーの音を鳴らす」をオフにしたとき true
 let timer = null;   // { mode, acc, startAt, running, total, work, rest, sets, lastKey, lastLeft, done }
@@ -2240,15 +2241,22 @@ function timerView() {
       : { label: "⏳", time: fmtT(left), big: big(left), cls: "", key: "cd", left, frac: (timer.total - e) / timer.total,
           head: "のこり", chip: `ぜんぶで ${fmtT(Math.round(timer.total / 1000))}`, next: "" };
   }
-  if (timer.people > 1) {   // 組で順番に交代：1人ずつ work 秒、全員終わったら次の周
-    const total = timer.sets * timer.people * timer.work;
+  if (timer.people > 1) {   // 組で順番に交代：1人ずつ work 秒、交代の時間 swap 秒（0なら交代なしで続ける）、全員終わったら次の周
+    const sw = timer.swap || 0, cyc = timer.work + sw, turns = timer.sets * timer.people;
+    const total = turns * timer.work + (turns - 1) * sw;
     if (e >= total) return done;
-    const idx = Math.floor(e / timer.work), round = Math.floor(idx / timer.people), person = idx % timer.people;
-    const left = Math.ceil(((idx + 1) * timer.work - e) / 1000);
-    const last = idx + 1 >= timer.sets * timer.people;
+    const idx = Math.floor(e / cyc), within = e - idx * cyc, round = Math.floor(idx / timer.people), person = idx % timer.people;
+    const nextP = (person + 1) % timer.people + 1, last = idx + 1 >= turns;
+    if (within >= timer.work) {   // 交代の時間（表示・音は1人のときの休憩と同じ）
+      const left = Math.ceil((cyc - within) / 1000);
+      return { label: `🔄 交代 → ${nextP}人め`, time: fmtT(left), big: big(left), cls: "rest", key: `s${idx}`, left,
+               frac: (cyc - within) / sw, head: "交代", chip: `${Math.floor((idx + 1) / timer.people) + 1} / ${timer.sets} 周`,
+               next: `次は ${nextP}人め` };
+    }
+    const left = Math.ceil((timer.work - within) / 1000);
     return { label: `🔥 ${person + 1}人め/${timer.people}人・${round + 1}周目`, time: fmtT(left), big: big(left), cls: "work", key: `p${idx}`, left,
-             frac: ((idx + 1) * timer.work - e) / timer.work, head: `${person + 1}人め`, chip: `${round + 1} / ${timer.sets} 周`,
-             next: last ? "次で おわり" : `次は ${(person + 1) % timer.people + 1}人め` };
+             frac: (timer.work - within) / timer.work, head: `${person + 1}人め`, chip: `${round + 1} / ${timer.sets} 周`,
+             next: last ? "次で おわり" : sw ? `次は 交代 ${Math.round(sw / 1000)}秒（${nextP}人め）` : `次は ${nextP}人め` };
   }
   const cycle = timer.work + timer.rest, total = timer.sets * timer.work + (timer.sets - 1) * timer.rest;
   if (e >= total) return done;
@@ -2291,7 +2299,7 @@ function startTimer(mode) {
   unlockAudio(); stopVoice();
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
-  if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, sets: tSet.sets, people: tSet.people });
+  if (mode === "iv") Object.assign(timer, { work: tSet.work * 1000, rest: tSet.rest * 1000, swap: (tSet.swap || 0) * 1000, sets: tSet.sets, people: tSet.people });
   pipSync();
   startCue(true);   // どのタイマーも「スタート！」（最初の timerTick では鳴らさないので重ならない）
   timerTick(); layoutGrid();
@@ -2316,7 +2324,8 @@ function paintTimerView(v) {
     $("rTime").textContent = `${pad2(Math.floor(secs / 60))}:${pad2(secs % 60)}`;
     $("rTime").classList.remove("long");
     $("rChip").textContent = m === "iv" ? (tSet.people > 1 ? `${tSet.people}人 × ${tSet.sets}周` : `${tSet.sets} セット`) : "";
-    $("tNext").textContent = m === "iv" && tSet.people === 1 ? `練習 ${tSet.work}秒 ／ 休憩 ${tSet.rest}秒` : "";
+    $("tNext").textContent = m !== "iv" ? "" : tSet.people === 1 ? `練習 ${tSet.work}秒 ／ 休憩 ${tSet.rest}秒`
+      : tSet.swap ? `1人 ${tSet.work}秒 ／ 交代 ${tSet.swap}秒` : "";
     $("ringFg").style.strokeDashoffset = 0;
     return;
   }
@@ -2341,6 +2350,7 @@ function selectPeople(n) {
   tSet.people = n;
   document.querySelectorAll("#tSetup .tPeople button").forEach((b) => b.classList.toggle("sel", Number(b.dataset.p) === n));
   $("ivRestBox").style.display = n > 1 ? "none" : "";
+  $("ivSwapBox").style.display = n > 1 ? "" : "none";   // 2人以上：交代の時間（0なら交代なし）
   $("ivWorkL").textContent = n > 1 ? "1人の時間（秒）" : "練習（秒）";
   $("ivSetsL").textContent = n > 1 ? "周回数" : "セット数";
 }
@@ -2349,7 +2359,7 @@ function openTimer() {
   if (!timer) {
     selectPeople(tSet.people || 1);
     $("cdMin").value = tSet.cdMin; $("cdSec").value = tSet.cdSec;
-    $("ivWork").value = tSet.work; $("ivRest").value = tSet.rest; $("ivSets").value = tSet.sets;
+    $("ivWork").value = tSet.work; $("ivRest").value = tSet.rest; $("ivSwap").value = tSet.swap || 0; $("ivSets").value = tSet.sets;
     selectTimerMode(hasPro() ? tSet.mode : "sw");   // 未購入なら、開いたときはストップウォッチ（いきなり購入の画面を出さない）
   }
   paintTimerView(timer ? timerView() : null);
@@ -2360,7 +2370,7 @@ function readTimerForm() {
     const v = parseInt(raw, 10); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
   tSet.cdMin = n("cdMin", 3, 0, 180); tSet.cdSec = n("cdSec", 0, 0, 59);
   if (tSet.cdMin * 60 + tSet.cdSec === 0) tSet.cdSec = 10;
-  tSet.work = n("ivWork", 30, 1, 3600); tSet.rest = n("ivRest", 30, 0, 3600); tSet.sets = n("ivSets", 8, 1, 99);
+  tSet.work = n("ivWork", 30, 1, 3600); tSet.rest = n("ivRest", 30, 0, 3600); tSet.swap = n("ivSwap", 0, 0, 600); tSet.sets = n("ivSets", 8, 1, 99);
   try { localStorage.setItem(TIMER_KEY, JSON.stringify(tSet)); } catch {}
 }
 
@@ -2463,7 +2473,7 @@ function pipSync() {
   for (const a of athletes.values()) if (a.device && a.device.native && a.device.id)
     list.push({ id: String(a.device.id), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) });
   const t = timer && { mode: timer.mode, acc: timer.acc, startAt: timer.startAt, running: !!timer.running,
-    total: timer.total || 0, work: timer.work || 0, rest: timer.rest || 0, sets: timer.sets || 1, people: timer.people || 1 };
+    total: timer.total || 0, work: timer.work || 0, rest: timer.rest || 0, swap: timer.swap || 0, sets: timer.sets || 1, people: timer.people || 1 };
   native({ cmd: "pip", on: true, athletes: list, timer: t || null });
 }
 function renderPip() {

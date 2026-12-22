@@ -14,7 +14,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
     struct Athlete { let id: String; let name: String; let max: Double }
     struct TimerState {
         let mode: String; let acc: Double; let startAt: Double; let running: Bool
-        let total: Double; let work: Double; let rest: Double; let sets: Int; let people: Int
+        let total: Double; let work: Double; let rest: Double; let swap: Double; let sets: Int; let people: Int
     }
     /// 心拍計ごとの最新の状態
     private struct Live { var bpm = 0; var at: Date?; var contact: Bool?; var state = "connecting" }
@@ -84,7 +84,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         if let t = body["timer"] as? [String: Any], let mode = t["mode"] as? String {
             let n = { (k: String) in (t[k] as? NSNumber)?.doubleValue ?? 0 }
             timer = TimerState(mode: mode, acc: n("acc"), startAt: n("startAt"), running: (t["running"] as? Bool) ?? false,
-                               total: n("total"), work: n("work"), rest: n("rest"),
+                               total: n("total"), work: n("work"), rest: n("rest"), swap: n("swap"),
                                sets: max(1, Int(n("sets"))), people: max(1, Int(n("people"))))
         } else {
             timer = nil
@@ -273,10 +273,16 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         default:
             guard t.work > 0 else { return nil }
             if t.people > 1 {
-                let total = Double(t.sets * t.people) * t.work
+                // 画面（index.html の timerView）と同じ計算：1人 work 秒＋交代 swap 秒（0なら交代なし）
+                let cyc = t.work + t.swap, turns = t.sets * t.people
+                let total = Double(turns) * t.work + Double(turns - 1) * t.swap
                 if e >= total { return done }
-                let idx = Int(e / t.work), round = idx / t.people, person = idx % t.people
-                let left = Int(ceil((Double(idx + 1) * t.work - e) / 1000))
+                let idx = Int(e / cyc), within = e - Double(idx) * cyc, round = idx / t.people, person = idx % t.people
+                if within >= t.work {
+                    let left = Int(ceil((cyc - within) / 1000))
+                    return ("🔄 交代 → \((person + 1) % t.people + 1)人め" + paused, Self.fmt(left), rest)
+                }
+                let left = Int(ceil((t.work - within) / 1000))
                 return ("🔥 \(person + 1)人め・\(round + 1)/\(t.sets)周" + paused, Self.fmt(left), work)
             }
             let cycle = t.work + t.rest, total = Double(t.sets) * t.work + Double(t.sets - 1) * t.rest
