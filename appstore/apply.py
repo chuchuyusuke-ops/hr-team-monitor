@@ -51,13 +51,17 @@ show("contentRights", *call("PATCH", f"/v1/apps/{app}", {"data": {"type": "apps"
 st, js = call("GET", f"/v1/apps/{app}/appInfos")
 infos = [i for i in js.get("data", []) if (i["attributes"].get("appStoreState") or i["attributes"].get("state")) in
          ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "WAITING_FOR_REVIEW", None)]
-info = (infos or js["data"])[0]["id"]
-show("categories", *call("PATCH", f"/v1/appInfos/{info}", {"data": {"type": "appInfos", "id": info, "relationships": {
+info = infos[0]["id"] if infos else None
+if not info:
+    print("appInfo: 公開中で編集できないので、カテゴリー・名前は変更しません")
+if info: show("categories", *call("PATCH", f"/v1/appInfos/{info}", {"data": {"type": "appInfos", "id": info, "relationships": {
     "primaryCategory": {"data": {"type": "appCategories", "id": META["primaryCategory"]}},
     "secondaryCategory": {"data": {"type": "appCategories", "id": META["secondaryCategory"]}}}}}))
-st, js = call("GET", f"/v1/appInfos/{info}/appInfoLocalizations")
+st, js = call("GET", f"/v1/appInfos/{info}/appInfoLocalizations") if info else (200, {})
 il = [l for l in js.get("data", []) if l["attributes"]["locale"] == loc]
-if il:
+if not info:
+    pass
+elif il:
     show("name/subtitle/privacyPolicyUrl", *call("PATCH", f"/v1/appInfoLocalizations/{il[0]['id']}", {"data": {
         "type": "appInfoLocalizations", "id": il[0]["id"],
         "attributes": {"name": META["name"], "subtitle": META["subtitle"], "privacyPolicyUrl": META["privacyPolicyUrl"]}}}))
