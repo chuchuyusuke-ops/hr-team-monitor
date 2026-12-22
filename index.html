@@ -370,6 +370,8 @@
   .menuList { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
   .menuList button { width: 100%; text-align: left; min-height: 50px; display: flex; align-items: center; gap: 10px; font-size: 16px; }
   .menuList button .mi { width: 28px; text-align: center; font-size: 20px; }
+  .proList { margin: 6px 0; padding-left: 1.3em; font-weight: 700; line-height: 1.8; }
+  #proDlg .row button { flex: 1; }
   .cloudBox { margin-top: 12px; border: 1.5px solid var(--line); border-radius: 18px; padding: 10px 14px; background: #fff; }
   .cbHead { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 800; min-height: 44px; }
   .cbHead .mi { width: 28px; text-align: center; font-size: 20px; } .cbHead .cbT { flex: 1; }
@@ -586,6 +588,11 @@
     <div class="cbNote" id="pipSoundNote"></div>
     <div class="row" style="margin-top:6px"><button type="button" id="pipStartBtn">🪟 いま小窓を出す</button></div>
   </div>
+  <div class="cloudBox" id="proBox" hidden>
+    <div class="cbHead"><span class="mi">⭐</span><span class="cbT">有料機能（買い切り）</span></div>
+    <div class="cbState" id="proState" role="status"></div>
+    <div class="row" style="margin-top:6px"><button type="button" id="proOpenBtn">⭐ 有料機能について</button><button type="button" id="proRestoreBtn">購入を復元</button></div>
+  </div>
   <div class="secTitle" style="margin-top:16px">タイルの色（最大心拍数に対する割合）</div>
   <div class="zLegend">
     <span style="--c:#fff;--e:#d9c3cf">安静 50%未満</span>
@@ -606,6 +613,23 @@
   <div style="font-size:13px;color:var(--muted);margin-top:4px">着けて電源を入れると、ここに出てきます。タップでつなぎます。</div>
   <div id="scanList"></div>
   <div class="row"><button id="scanClose">閉じる</button></div>
+</dialog>
+
+<!-- iPhoneアプリ版：有料機能（買い切り） -->
+<dialog id="proDlg">
+  <div class="dTitle">⭐ 有料機能</div>
+  <p id="proWhat" style="font-weight:800;margin:8px 0 4px"></p>
+  <p style="margin:4px 0">一度買えば、ずっと使えます（買い切り・月額ではありません）。</p>
+  <ul class="proList">
+    <li>心拍計を2台以上つなぐ</li>
+    <li>カウントダウンタイマー</li>
+    <li>インターバルタイマー</li>
+    <li>練習の記録（記録開始）</li>
+  </ul>
+  <p class="smallNote">心拍計1台のモニター・ストップウォッチ・デモ・これまでの記録を見ることは、無料のまま使えます。同じ Apple ID の iPhone・iPad では「購入を復元」で使えます。</p>
+  <div class="cbState" id="proMsg" role="status"></div>
+  <div class="row"><button type="button" class="primary" id="proBuyBtn">購入する</button></div>
+  <div class="row"><button type="button" id="proRestoreBtn2">購入を復元</button><button type="button" id="proClose">閉じる</button></div>
 </dialog>
 
 <dialog id="aboutDlg">
@@ -743,6 +767,7 @@ window.__nativeHR = (ev) => {
     case "cloudItemFailed": cloud.waiting.delete(ev.name); break;
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "pipState": if (window.__pipState) window.__pipState(ev); break;
+    case "pro": if (window.__proEvent) window.__proEvent(ev); break;
     case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
@@ -754,7 +779,11 @@ function renderScanList() {
   for (const d of list) {
     const b = document.createElement("button");
     b.textContent = "💓 " + (d.name || "心拍計");
-    b.onclick = () => { native({ cmd: "connect", id: d.id }); $("scanDlg").close(); };
+    b.onclick = () => {
+      $("scanDlg").close();
+      if (realDevices() >= 1 && needPro("心拍計を2台以上つなぐ")) return;
+      native({ cmd: "connect", id: d.id });
+    };
     $("scanList").appendChild(b);
   }
 }
@@ -1125,7 +1154,10 @@ function renderEmpty() {
 }
 
 // ---- Bluetooth connect ----
+// つないでいる本物の心拍計（デモはのぞく）
+const realDevices = () => [...athletes.values()].filter((a) => !a.removed && a.key.startsWith("ble:")).length;
 async function addDevice() {
+  if (realDevices() >= 1 && needPro("心拍計を2台以上つなぐ")) return;
   if (NATIVE) {
     nativeFound.clear();
     $("scanDlg").showModal(); renderScanList();
@@ -1482,6 +1514,7 @@ function showRecState(sec) {
 
 async function toggleRec() {
   const btn = $("recBtn");
+  if (!recording && needPro("練習の記録")) return;
   if (!recording) {
     recording = { id: Date.now(), start: Date.now(), end: Date.now(), t: [], hr: {}, people: {} };
     if (NATIVE) native({ cmd: "recStart" });
@@ -2254,6 +2287,7 @@ function timerTick() {
 }
 setInterval(timerTick, 200);
 function startTimer(mode) {
+  if (mode !== "sw" && needPro(TIMER_NAME[mode])) return;
   unlockAudio(); stopVoice();
   timer = { mode, acc: 0, startAt: Date.now(), running: true, lastKey: null, lastLeft: null };
   if (mode === "cd") timer.total = (tSet.cdMin * 60 + tSet.cdSec) * 1000;
@@ -2295,7 +2329,9 @@ function paintTimerView(v) {
   $("ringFg").style.strokeDashoffset = (RING_LEN * (1 - Math.max(0, Math.min(1, v.frac)))).toFixed(1);
   $("tvPlay").textContent = v.key === "end" ? "▶ もう一度" : timer.running ? "❚❚ 一時停止" : "▶ 再開";
 }
+const TIMER_NAME = { cd: "カウントダウンタイマー", iv: "インターバルタイマー" };
 function selectTimerMode(m) {
+  if (m !== "sw" && needPro(TIMER_NAME[m])) return;
   tSet.mode = m;
   document.querySelectorAll("#tSeg button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
   document.querySelectorAll("#tSetup .tPane").forEach((p) => p.classList.toggle("sel", p.dataset.m === m));
@@ -2314,7 +2350,7 @@ function openTimer() {
     selectPeople(tSet.people || 1);
     $("cdMin").value = tSet.cdMin; $("cdSec").value = tSet.cdSec;
     $("ivWork").value = tSet.work; $("ivRest").value = tSet.rest; $("ivSets").value = tSet.sets;
-    selectTimerMode(tSet.mode);
+    selectTimerMode(hasPro() ? tSet.mode : "sw");   // 未購入なら、開いたときはストップウォッチ（いきなり購入の画面を出さない）
   }
   paintTimerView(timer ? timerView() : null);
 }
@@ -2481,6 +2517,59 @@ if (NATIVE) {
   document.addEventListener("visibilitychange", () => { if (pipOn && document.hidden) pipSync(); });
   if (pipOn) pipSync();
 }
+// ---- 有料機能（アプリ版だけ。500円の買い切り。Web版はこれまでどおり全部使える） ----
+const PRO_KEY = "hrPro";
+let proOwned = (() => { try { return localStorage.getItem(PRO_KEY) === "1"; } catch { return false; } })();
+let proPrice = "", proBusy = false;
+function hasPro() { return !NATIVE || proOwned; }
+// 有料機能なら購入の画面を出して true を返す（呼んだ側はそこで止める）
+function needPro(what) {
+  if (hasPro()) return false;
+  $("proWhat").textContent = `「${what}」は有料機能です。`;
+  $("proMsg").textContent = "";
+  renderPro();
+  if (!$("proDlg").open) $("proDlg").showModal();
+  native({ cmd: "proLoad" });
+  return true;
+}
+function renderPro() {
+  $("proBuyBtn").textContent = proOwned ? "購入済み" : `購入する（${proPrice || "500円"}）`;
+  $("proBuyBtn").disabled = proOwned || proBusy;
+  $("proState").textContent = proOwned ? "購入済みです。すべての機能が使えます。ありがとうございます！"
+    : "心拍計2台以上・カウントダウン・インターバル・記録は有料機能です（買い切り）。";
+}
+window.__proEvent = (ev) => {
+  proOwned = !!ev.owned;
+  try { localStorage.setItem(PRO_KEY, proOwned ? "1" : "0"); } catch {}
+  if (ev.price) proPrice = ev.price;
+  const msg = {
+    bought: "", restored: "",
+    pending: "購入の承認を待っています（保護者の承認が必要な場合など）。承認されると自動で使えるようになります。",
+    failed: "購入できませんでした。時間をおいてもう一度お試しください。",
+    unavailable: "いまは購入できません。インターネットにつながっているか確かめて、もう一度お試しください。",
+    restoreFailed: "復元できませんでした。インターネットにつながっているか確かめてください。",
+    notFound: "この Apple ID での購入は見つかりませんでした。",
+  }[ev.result];
+  if (ev.result) proBusy = false;
+  if (msg !== undefined) $("proMsg").textContent = msg;
+  if (ev.result === "bought" || (ev.result === "restored" && proOwned)) {
+    if ($("proDlg").open) $("proDlg").close();
+    toast(ev.result === "bought" ? "ありがとうございます！有料機能が使えるようになりました ⭐" : "購入を復元しました ⭐");
+  }
+  renderPro();
+};
+if (NATIVE) {
+  $("proBox").hidden = false;
+  renderPro();
+  native({ cmd: "proLoad" });
+}
+$("proBuyBtn").onclick = () => { proBusy = true; $("proMsg").textContent = ""; renderPro(); native({ cmd: "proBuy" }); };
+const proRestore = () => { $("proMsg").textContent = "確認しています…"; native({ cmd: "proRestore" }); };
+$("proRestoreBtn").onclick = () => { proRestore(); toast("購入を確認しています…"); };
+$("proRestoreBtn2").onclick = proRestore;
+$("proOpenBtn").onclick = () => { $("proWhat").textContent = ""; $("proMsg").textContent = ""; renderPro(); $("proDlg").showModal(); native({ cmd: "proLoad" }); };
+$("proClose").onclick = () => $("proDlg").close();
+
 $("setClose").onclick = () => $("setDlg").close();
 $("menuPocket").onclick = () => { $("setDlg").close(); enterPocket(); };
 $("demoBtn").onclick = () => { $("setDlg").close(); showView("vMonitor"); addDemo(); };

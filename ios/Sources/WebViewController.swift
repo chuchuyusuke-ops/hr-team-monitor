@@ -37,6 +37,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     private let heartRate = HeartRateManager()
     private let cloud = CloudStore()   // iCloud で記録を同期（設定でオンにしたときだけ動く）
     private let pip = PipController()  // 小窓（設定でオンにしたときだけ動く）
+    private let store = ProStore()     // 有料機能（買い切り）
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
 
@@ -64,6 +65,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         pip.onEvent = { [weak self] event in self?.emit(event) }
         pip.attach(to: webView)
         cloud.onEvent = { [weak self] event in self?.emit(event) }
+        store.onEvent = { [weak self] event in self?.emit(event) }
+        store.start()
     }
 
     override func viewDidLoad() {
@@ -102,6 +105,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
+        case "proLoad": store.load()
+        case "proBuy": store.buy()
+        case "proRestore": store.restore()
         case "cloudStart": cloud.start()
         case "cloudStop": cloud.stop()
         case "cloudGet": if let name = body["name"] as? String { cloud.get(name) }
