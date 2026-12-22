@@ -67,8 +67,19 @@ else:
 # バージョン 1.0：公開は手動（非公開配布の承認前に公開されないように）
 st, js = call("GET", f"/v1/apps/{app}/appStoreVersions?filter[appStoreState]=PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,METADATA_REJECTED&limit=1")
 if not js.get("data"):
-    raise SystemExit("編集できるバージョンがありません")
+    # 編集できるバージョンがなければ、metadata.json の version で新しく作る（前の版の掲載情報は Apple が引き継ぐ）
+    st, js = call("POST", "/v1/appStoreVersions", {"data": {"type": "appStoreVersions",
+        "attributes": {"platform": "IOS", "versionString": META["version"]},
+        "relationships": {"app": {"data": {"type": "apps", "id": app}}}}})
+    show(f"create version {META['version']}", st, js)
+    if st >= 400: raise SystemExit("バージョンを作れませんでした")
+    js = {"data": [js["data"]]}
 ver = js["data"][0]["id"]
+vs = js["data"][0]["attributes"].get("versionString")
+print("editing version:", vs)
+if vs != META["version"]:
+    show("versionString", *call("PATCH", f"/v1/appStoreVersions/{ver}", {"data": {"type": "appStoreVersions", "id": ver,
+         "attributes": {"versionString": META["version"]}}}))
 show("releaseType", *call("PATCH", f"/v1/appStoreVersions/{ver}", {"data": {"type": "appStoreVersions", "id": ver,
      "attributes": {"releaseType": META["releaseType"]}}}))
 
@@ -78,10 +89,11 @@ vl = [l for l in js.get("data", []) if l["attributes"]["locale"] == loc]
 if not vl:
     raise SystemExit(f"バージョンの {loc} の掲載情報が見つかりません")
 vloc = vl[0]["id"]
-show("description/keywords/promo/support", *call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc}", {"data": {
+show("description/keywords/promo/support/whatsNew", *call("PATCH", f"/v1/appStoreVersionLocalizations/{vloc}", {"data": {
     "type": "appStoreVersionLocalizations", "id": vloc, "attributes": {
         "description": META["description"], "keywords": META["keywords"],
-        "promotionalText": META["promotionalText"], "supportUrl": META["supportUrl"]}}}))
+        "promotionalText": META["promotionalText"], "supportUrl": META["supportUrl"],
+        **({"whatsNew": META["whatsNew"]} if META.get("whatsNew") and META["version"] != "1.0" else {})}}}))
 
 # 審査メモ（連絡先は App Store Connect の画面で入れてもらう）
 st, js = call("GET", f"/v1/appStoreVersions/{ver}/appStoreReviewDetail")
