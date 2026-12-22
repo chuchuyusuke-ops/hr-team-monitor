@@ -68,6 +68,74 @@ elif il:
 else:
     print("appInfoLocalization が見つかりません:", loc); failed.append("appInfoLocalization")
 
+# アプリ内課金（有料機能・買い切り）：審査中で編集できるバージョンがなくても登録できるよう、バージョンより先に。まだなければ作って、名前・値段・配信国・審査用スクショを入れる
+IAP = META.get("iap")
+if IAP:
+    st, js = call("GET", f"/v1/apps/{app}/inAppPurchasesV2?filter[productId]={IAP['productId']}&limit=1")
+    if js.get("data"):
+        iap = js["data"][0]["id"]; print("iap: もうあります", js["data"][0]["attributes"].get("state"))
+    else:
+        st, js = call("POST", "/v2/inAppPurchases", {"data": {"type": "inAppPurchases",
+            "attributes": {"name": IAP["refName"], "productId": IAP["productId"], "inAppPurchaseType": "NON_CONSUMABLE",
+                           "reviewNote": IAP["reviewNote"]},
+            "relationships": {"app": {"data": {"type": "apps", "id": app}}}}})
+        show("iap create", st, js)
+        iap = js["data"]["id"] if st < 400 else None
+    if iap:
+        st, js = call("GET", f"/v2/inAppPurchases/{iap}/inAppPurchaseLocalizations")
+        il = [l for l in js.get("data", []) if l["attributes"]["locale"] == loc]
+        body = {"name": IAP["name"], "description": IAP["description"]}
+        if il:
+            show("iap localization", *call("PATCH", f"/v1/inAppPurchaseLocalizations/{il[0]['id']}", {"data": {
+                "type": "inAppPurchaseLocalizations", "id": il[0]["id"], "attributes": body}}))
+        else:
+            show("iap localization", *call("POST", "/v1/inAppPurchaseLocalizations", {"data": {"type": "inAppPurchaseLocalizations",
+                "attributes": {"locale": loc, **body},
+                "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": iap}}}}}))
+        # 値段（日本 500円）
+        st, js = call("GET", f"/v2/inAppPurchases/{iap}/pricePoints?filter[territory]={IAP['territory']}&limit=8000")
+        pp = [x["id"] for x in js.get("data", []) if x["attributes"].get("customerPrice") == IAP["price"]]
+        if not pp:
+            print("iap price: 値段が見つかりません", st); failed.append("iap price")
+        else:
+            show("iap price", *call("POST", "/v1/inAppPurchasePriceSchedules", {
+                "data": {"type": "inAppPurchasePriceSchedules", "relationships": {
+                    "inAppPurchase": {"data": {"type": "inAppPurchases", "id": iap}},
+                    "baseTerritory": {"data": {"type": "territories", "id": IAP["territory"]}},
+                    "manualPrices": {"data": [{"type": "inAppPurchasePrices", "id": "${p1}"}]}}},
+                "included": [{"type": "inAppPurchasePrices", "id": "${p1}", "attributes": {"startDate": None},
+                              "relationships": {"inAppPurchasePricePoint": {"data": {"type": "inAppPurchasePricePoints", "id": pp[0]}}}}]}))
+        # 配信国（日本だけ。アプリと同じ）
+        st, js = call("POST", "/v1/inAppPurchaseAvailabilities", {"data": {"type": "inAppPurchaseAvailabilities",
+            "attributes": {"availableInNewTerritories": False},
+            "relationships": {"inAppPurchase": {"data": {"type": "inAppPurchases", "id": iap}},
+                              "availableTerritories": {"data": [{"type": "territories", "id": IAP["territory"]}]}}}})
+        if st == 409: print("iap availability: 設定済み")
+        else: show("iap availability", st, js)
+        # 審査用のスクショ（購入の画面）
+        st, js = call("GET", f"/v2/inAppPurchases/{iap}/appStoreReviewScreenshot")
+        if js.get("data"):
+            print("iap screenshot: 登録済み")
+        else:
+            data = open(os.path.join(ROOT, IAP["screenshot"]), "rb").read()
+            st, js = call("POST", "/v1/inAppPurchaseAppStoreReviewScreenshots", {"data": {"type": "inAppPurchaseAppStoreReviewScreenshots",
+                "attributes": {"fileName": os.path.basename(IAP["screenshot"]), "fileSize": len(data)},
+                "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": iap}}}}})
+            if st >= 400:
+                show("iap screenshot reserve", st, js)
+            else:
+                shot = js["data"]["id"]; ok = True
+                for op in js["data"]["attributes"].get("uploadOperations") or []:
+                    req = urllib.request.Request(op["url"], method=op["method"], data=data[op["offset"]: op["offset"] + op["length"]],
+                                                 headers={h["name"]: h["value"] for h in op.get("requestHeaders", [])})
+                    try:
+                        with urllib.request.urlopen(req) as r: pass
+                    except urllib.error.HTTPError as e:
+                        ok = False; print(f"iap screenshot upload part: {e.code}")
+                show("iap screenshot", *call("PATCH", f"/v1/inAppPurchaseAppStoreReviewScreenshots/{shot}", {"data": {
+                    "type": "inAppPurchaseAppStoreReviewScreenshots", "id": shot,
+                    "attributes": {"uploaded": ok, "sourceFileChecksum": hashlib.md5(data).hexdigest()}}}))
+
 # バージョン 1.0：公開は手動（非公開配布の承認前に公開されないように）
 st, js = call("GET", f"/v1/apps/{app}/appStoreVersions?filter[appStoreState]=PREPARE_FOR_SUBMISSION,DEVELOPER_REJECTED,REJECTED,METADATA_REJECTED&limit=1")
 if not js.get("data"):

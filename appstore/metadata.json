@@ -13,5 +13,15 @@
   "contentRights": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
   "releaseType": "MANUAL",
   "reviewNotes": "This app shows the heart rates of several team members at once during practice, using standard Bluetooth heart rate monitors (Heart Rate Service 0x180D). No account or login is required.\n\nHow to review without a heart rate monitor: tap the gear icon (top right) and choose \"デモで試す\" (Try demo). Four simulated athletes appear and their heart rates change over time. The timer is on the second tab (タイマー). Records are on the third tab (きろく): tap \"記録開始\" on the first tab to record, then stop.\n\nBackground modes:\n- bluetooth-central: keeps receiving heart rate data from the monitors while the screen is off during practice, so the recording has no gaps.\n- audio (Audio, AirPlay, and Picture in Picture): used only for the optional Picture in Picture window, which shows the athletes' heart rates and the practice timer while the coach uses another app. It is off by default (Settings > \"ほかのアプリを使うとき小窓で表示\") and uses AVPictureInPictureController with AVSampleBufferDisplayLayer. The app does not play audio in the background.\n\niCloud: optional sync of practice records between the user's own iPhone and iPad (iCloud Drive), off by default.\n\nThis app is not a medical device; it states this in the app and in the description.",
-  "whatsNew": "・タイマーのスタートを上の大きなボタンにしました（下までスクロールしなくても押せます）\n・タイマーの「リセット」と「終わる」を、見やすいボタンにしました\n・心拍計のタイルの右下のボタンを2回タップすると、画面から外せるようにしました"
+  "whatsNew": "・タイマーのスタートを上の大きなボタンにしました（下までスクロールしなくても押せます）\n・タイマーの「リセット」と「終わる」を、見やすいボタンにしました\n・心拍計のタイルの右下のボタンを2回タップすると、画面から外せるようにしました",
+  "iap": {
+    "productId": "jp.hrteammonitor.app.pro",
+    "refName": "有料機能（買い切り）",
+    "price": "500",
+    "territory": "JPN",
+    "name": "有料機能",
+    "description": "心拍計2台以上・カウントダウン・インターバル・記録",
+    "reviewNote": "Non-consumable unlock. In the app: open the Timer tab and tap Countdown or Interval, or tap the record button, to show the purchase sheet. Free features: one heart rate monitor, stopwatch, demo mode, viewing past records. Restore Purchases is in the sheet and in Settings.",
+    "screenshot": "iap/review.png"
+  }
 }
