@@ -56,7 +56,7 @@ null の数は、テストで103を送るまでの待ち時間で変わります
 
 ## 未確認
 
-- iPhone 用のビルド（Swift の変更2ファイル）：確認用ビルド（送信なし）を [Actions](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51288467091) で実行中。結果が出るまでは未確認です
+- iPhone 用のビルド：その後の修正 `77ffae5` を含めて成功。[re-review-reply.md](re-review-reply.md) を参照
 - 実機：Bluetooth の切断と再接続、権限なし・オフからの復帰、設定アプリの案内の道順、小窓、バックグラウンド、VoiceOver の読み上げ、iPad、実際の購入
 
 ## 見てほしいところ

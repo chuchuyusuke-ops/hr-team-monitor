@@ -37,10 +37,9 @@ Bluetooth が使えなくなった時点で、つないでいる全機器の「�
 
 ## テスト
 - Chromium で模擬した A・B・C（画面側）のテスト、前回の6件のテスト、以前からの11本：すべて合格。
-- Swift は構文の検査だけ合格。型の検査・コンパイルは未確認です。
+- **iOS のビルド：成功**（ARCHIVE・EXPORT とも成功、Xcode 26.6、送信なし）。[実行結果](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51451226793)。アプリのコードは `77ffae5` と同じで、GitHub の Mac の種類だけを `macos-15-intel` → `macos-26-intel` に変えた確認用ブランチ `claude/runner-26-intel` で実行しました。`macos-15-intel` では Mac が割り当てられず、始まりませんでした（#47・#48）。
 
 ## 未確認
-- iOS のビルド：前回の実行（#47）は4回とも「The job was not acquired by Runner」で、GitHub の Mac が割り当てられず、ステップは実行されていません。このコミットは [送信なしの確認実行](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51448181833) を出しています。
 - 実機：Bluetooth の切断と復帰、小窓（機器別の通知が来ない場合・両方来る場合）、バックグラウンド、VoiceOver、iPad、iCloud の実同期、実購入。
 
 ## 使いやすさ・デザインの提案について
