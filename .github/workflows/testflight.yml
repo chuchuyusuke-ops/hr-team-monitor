@@ -33,7 +33,7 @@ jobs:
     # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
     # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
     if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store' || github.event.inputs.upload == 'store-apply'
-    runs-on: macos-15   # Apple 製チップ（arm64）。Intel 版（macos-15-intel）は 2026年9月でサポート外になり、割り当てられない失敗が続いたため（2026-12-23）
+    runs-on: macos-15   # Apple 製チップ（arm64）。GitHub は Intel 版を 2027年にやめる予定。2026-12-23 時点では arm64 が割り当てられず未確認のため、main には入れていない
     timeout-minutes: 40
     env:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
