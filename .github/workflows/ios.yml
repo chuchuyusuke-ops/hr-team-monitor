@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
+    runs-on: macos-26-intel   # Intel 版。macos-15-intel は Mac が割り当てられないことが続いたため（2026-12-24）
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
