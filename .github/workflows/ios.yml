@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
+    runs-on: macos-15   # Apple 製チップ（arm64）。Intel 版（macos-15-intel）は 2026年9月でサポート外になり、割り当てられない失敗が続いたため（2026-12-23）
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
