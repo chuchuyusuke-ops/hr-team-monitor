@@ -850,12 +850,13 @@ window.__nativeHR = (ev) => {
     case "state": {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
+      checkLink(t, ev.link);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
       if (ev.state === "connected") t.connected = true; else markDisconnected(t);
       t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
       updateTile(t); setStatus(`${athletes.size}台`); renderScanList(); break;
     }
-    case "hr": if (a) { a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || []); } break;
+    case "hr": if (a) { checkLink(a, ev.link); a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || []); } break;
     case "battery": if (a) { a.battery = ev.level; updateTile(a); } break;
     case "samples": backfill(ev.samples || []); break;
     case "cloud":
@@ -868,13 +869,19 @@ window.__nativeHR = (ev) => {
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "pipState": if (window.__pipState) window.__pipState(ev); break;
     case "pro": if (window.__proEvent) window.__proEvent(ev); break;
-    case "bt": setBtState(ev.state);
+    case "bt": resumeWaiting = false; setBtState(ev.state);
                if ($("scanDlg").open) break;   // 理由はダイアログの中に出ている
                if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
 };
 // iPhone 側の Bluetooth の状態（最後に知らせてきたもの）。使えないときは、探す画面に理由と直し方を出す
+// 接続番号（iPhone 側が切断のたびに増やす）が変わっていたら、画面を離れている間に一度切れている → 前の心拍は使わない
+function checkLink(a, link) {
+  if (link === undefined) return;
+  if (a.link !== undefined && a.link !== link) markDisconnected(a);
+  a.link = link;
+}
 let btState = "";
 const BT_HELP = {
   unauthorized: ["Bluetoothが許可されていません", "iPhone・iPadの「設定」→「アプリ」→「ぴこは～と」を開いて、「Bluetooth」をオンにしてください（「設定」の一覧に「ぴこは～と」が直接出る機種もあります）。"],
@@ -884,7 +891,7 @@ const BT_HELP = {
 };
 function setBtState(st) {
   btState = st;
-  if (BT_HELP[st]) {
+  if (st !== "poweredOn") {
     nativeFound.clear();   // 使えない間は、前に見つけた心拍計を選ばせない
     // Bluetooth が切れると、心拍計ごとの切断の知らせが来ないことがある。前の心拍を残さない
     for (const a of athletes.values()) if (a.device?.native && a.connected) { markDisconnected(a); a.connMsg = "再接続中"; updateTile(a); }
@@ -915,16 +922,19 @@ function renderScanList() {
 }
 // アプリに戻ってきたとき：状態を取り直し、裏でためていた記録を受け取る
 let lastResume = 0;
+let resumeWaiting = false;   // 画面を離れてから、iPhone 側の今の状態が届くまで。この間は手元の心拍が古いかもしれない
+function nativeAway() { resumeWaiting = true; if (recording) recording.paused = true; }   // 離れている間の記録は iPhone 側がためる
 function nativeResume() {
-  if (Date.now() - lastResume < 1500) return;   // 二重に呼ばれても1回だけ
-  lastResume = Date.now();
+  if (!resumeWaiting && Date.now() - lastResume < 1500) return;   // 二重に呼ばれても1回だけ（まだ返事がなければ、もう一度聞く）
+  lastResume = Date.now(); resumeWaiting = true;
   native({ cmd: "sync" });
   cloudStart();   // ほかの端末で増えた記録を取りに行く
-  if (recording) {
-    recording.paused = true;
-    native({ cmd: "getSamples", since: recording.start });
-    setTimeout(() => { if (recording) recording.paused = false; }, 3000);
-  }
+  if (recording) { recording.paused = true; native({ cmd: "getSamples", since: recording.start }); }
+  const asked = lastResume;   // 返事が来ないときも、3秒で記録を続ける
+  setTimeout(() => {
+    if (asked !== lastResume || document.visibilityState !== "visible") return;
+    resumeWaiting = false; if (recording) recording.paused = false;
+  }, 3000);
 }
 window.__appResumed = nativeResume;
 
@@ -937,6 +947,9 @@ function backfill(samples) {
   const nowOff = Math.round((Date.now() - r.start) / 1000);
   const bySec = new Map();
   for (const [t, id, bpm] of samples) {
+    // 同じ接続のまま裏で受け取った新しい心拍：戻った直後の表示・記録にも使う（切れていたら last が 0 なので使わない）
+    const a = athletes.get("ble:" + id);
+    if (a && a.connected && a.last && t > a.last) { a.bpm = bpm; a.last = t; a.lastRR = null; }
     const off = Math.round((t - r.start) / 1000);
     if (off <= lastOff || off >= nowOff) continue;
     if (!bySec.has(off)) bySec.set(off, {});
@@ -1047,7 +1060,8 @@ function removeAthlete(a) {
   a.removed = true;
   clearInterval(a.demoTimer);
   if (a.device?.native) native({ cmd: "forget", id: a.device.id });
-  try { a.device?.gatt?.connected && a.device.gatt.disconnect(); } catch {}
+  unbindDevice(a);
+  try { a.device?.gatt?.disconnect(); } catch {}   // つないでいる途中でもやめる
   a.el.remove();
   athletes.delete(a.key);
   renderEmpty();
@@ -1424,39 +1438,81 @@ async function attachDevice(device) {
   const key = "ble:" + device.id;
   if (athletes.has(key) && athletes.get(key).connected) return;
   const a = createAthlete(key, device.name || "心拍計", device);
-  a.device = device;
-  if (!device._hrListener) {
-    device._hrListener = true;
-    device.addEventListener("gattserverdisconnected", () => {
-      markDisconnected(a); a.connMsg = "再接続中"; updateTile(a);
-      if (!a.removed) reconnect(a, 1);
-    });
+  bindDevice(a, device);
+  try { await connectGatt(a); }
+  catch (e) {
+    if (a.removed) return;
+    if (a.dropped) { reconnect(a, 1); return; }   // つないでいる途中で切れた：自動でつなぎ直す
+    throw e;
   }
-  await connectGatt(a);
 }
 
-async function connectGatt(a) {
+// 切断の知らせを、いまのタイルに1回だけつなぐ。
+// 同じ心拍計を付け直すと device は同じものなので、前のタイルの登録は外してから付ける
+function bindDevice(a, device) {
+  a.device = device;
+  if (device._owner === a) return;
+  if (device._owner) unbindDevice(device._owner);
+  const onDrop = () => {
+    if (a.removed || device._owner !== a) return;
+    if (device.gatt.connected) return;   // 前の接続の知らせが遅れて届いただけ
+    stopHr(a); markDisconnected(a); a.connMsg = "再接続中"; updateTile(a);
+    if (a.linking) a.dropped = true;     // 接続の途中なら、その結果が出てからつなぎ直す（二重にしない）
+    else reconnect(a, 1);
+  };
+  device._owner = a;
+  device.addEventListener("gattserverdisconnected", onDrop);
+  a.unbind = () => { device.removeEventListener("gattserverdisconnected", onDrop); if (device._owner === a) device._owner = null; };
+}
+function stopHr(a) {
+  if (a.hrChar && a.hrHandler) a.hrChar.removeEventListener("characteristicvaluechanged", a.hrHandler);
+  a.hrChar = a.hrHandler = null;
+}
+// 画面から外したとき：切断の知らせ・受信・つなぎ直しの予約・電源待ちを全部やめる
+function unbindDevice(a) {
+  clearTimeout(a.reconnectTimer);
+  stopHr(a);
+  if (a.unbind) a.unbind(); a.unbind = null;
+  if (a.stopWatch) a.stopWatch(); a.stopWatch = null;
+}
+
+// 接続は1人につき1本だけ：途中なら同じ結果を待つ（自動・手動・電源オンの検知が重なってもよい）
+function connectGatt(a) {
+  if (a.linking) return a.linking;
+  a.dropped = false;
+  const p = linkGatt(a).finally(() => { if (a.linking === p) a.linking = null; });
+  return (a.linking = p);
+}
+async function linkGatt(a) {
+  const device = a.device;
   a.connMsg = "接続中";
-  const server = await a.device.gatt.connect();
+  const server = await device.gatt.connect();
+  if (a.removed) { if (!device._owner) { try { device.gatt.disconnect(); } catch {} } throw new Error("画面から外しました"); }
   const svc = await server.getPrimaryService(HR_SERVICE);
   const ch = await svc.getCharacteristic(HR_MEASUREMENT);
   // つなぎ直しのたびに受信の登録が二重にならないよう、前の登録を外してから付ける
-  if (a.hrChar && a.hrHandler) a.hrChar.removeEventListener("characteristicvaluechanged", a.hrHandler);
+  stopHr(a);
   a.hrHandler = (ev) => {
+    if (a.removed) return;
     const r = parseHeartRate(ev.target.value);
     onSample(a, r.bpm, r.contact, r.rr);
   };
   a.hrChar = ch;
   ch.addEventListener("characteristicvaluechanged", a.hrHandler);
   await ch.startNotifications();
+  if (a.removed || !device.gatt.connected) { stopHr(a); throw new Error("接続が切れました"); }
   a.connected = true; a.connMsg = "接続";
+  updateTile(a);
+  setStatus(`${athletes.size}台`);
+  readBattery(a, server);   // 電池の読み取りは待たない（読んでいる間に切れても、つなぎ直しをじゃましない）
+}
+async function readBattery(a, server) {
   try {
     const bs = await server.getPrimaryService(BATTERY_SERVICE);
     const bl = await bs.getCharacteristic(BATTERY_LEVEL);
     a.battery = (await bl.readValue()).getUint8(0);
+    if (!a.removed) updateTile(a);
   } catch { /* battery is optional */ }
-  updateTile(a);
-  setStatus(`${athletes.size}台`);
 }
 
 async function reconnect(a, attempt) {
@@ -1465,6 +1521,7 @@ async function reconnect(a, attempt) {
   a.reconnecting = true;
   try { await connectGatt(a); }
   catch {
+    if (a.removed) return;
     const wait = Math.min(30, 2 ** attempt);
     a.connMsg = "再接続中";
     a.reconnectTimer = setTimeout(() => reconnect(a, attempt + 1), wait * 1000);
@@ -1481,7 +1538,7 @@ async function keepAwake() {
 // ② アプリに戻ってきたら、すぐに全員つなぎ直す
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); if (NATIVE) nativeAway(); return; }
   if (NATIVE) { hiddenAt = 0; nativeResume(); return; }
   keepAwake();
   const away = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : 0;
@@ -1513,11 +1570,13 @@ async function restoreKnownDevices() {
       const key = "ble:" + d.id;
       if (!profiles[key]) continue;
       const a = createAthlete(key, d.name || "心拍計", d);
-      a.device = d;
+      bindDevice(a, d);   // 電源を検知する前に「再接続」を押しても、切断の知らせを受け取れるように
       a.connMsg = "電源待ち";
       const ac = new AbortController();
+      a.stopWatch = () => ac.abort();
       d.addEventListener("advertisementreceived", async () => {
         ac.abort();
+        if (a.removed) return;   // 待っている間に画面から外した
         try { await attachDevice(d); } catch {}
       }, { once: true });
       d.watchAdvertisements?.({ signal: ac.signal }).catch(() => {});
@@ -1702,8 +1761,12 @@ function snapshotPerson(key) {
   return { name: p.name || "名無し", maxHr: maxHrOf({ key }), chara: p.chara || "" };
 }
 
+let lastTick = 0;
 function tick() {
   const now = Date.now();
+  // アプリが止められていた：「戻ってきた」の知らせより先にここが動いたら、記録する前に今の状態を聞く
+  if (NATIVE && lastTick && now - lastTick > 2500 && document.visibilityState === "visible" && now - lastResume > 2500) nativeResume();
+  lastTick = now;
   keepAwake();
   if (athletes.size) {
     const awake = wakeLock && !wakeLock.released;
@@ -1712,7 +1775,7 @@ function tick() {
   updateStatusPill();
   for (const a of athletes.values()) {
     const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
-    a.history.push(live);
+    if (!resumeWaiting) a.history.push(live);
     if (a.history.length > HISTORY_SEC) a.history.shift();
     if (!pocketOn) { updateTile(a); drawSpark(a); }
   }

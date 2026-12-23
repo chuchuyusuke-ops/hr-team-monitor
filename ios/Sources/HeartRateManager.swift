@@ -28,6 +28,9 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private var wanted = Set<UUID>()                       // 使う心拍計（切れたら自動でつなぎ直す）
     private var names: [String: String] = [:]
     private var scanning = false
+    /// 接続番号：切れるたびに増やす。画面を離れている間に「切断 → 再接続」が終わっていても、
+    /// 画面側が番号の違いで気づき、前の接続の心拍を使わないようにする
+    private var links: [UUID: Int] = [:]
 
     private var recording = false
     private var samples: [[Any]] = []                      // [時刻(ミリ秒), 心拍計ID, 心拍数]
@@ -53,7 +56,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private func emitState(_ id: UUID, _ state: String) {
         onState?(id.uuidString, state)
         events?.emit(["type": "state", "id": id.uuidString,
-                      "name": displayName(peripherals[id], id), "state": state])
+                      "name": displayName(peripherals[id], id), "state": state, "link": links[id] ?? 0])
     }
 
     private static func stateName(_ s: CBManagerState) -> String {
@@ -140,7 +143,14 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         events?.emit(["type": "bt", "state": Self.stateName(c.state)])
-        guard c.state == .poweredOn else { return }
+        guard c.state == .poweredOn else {
+            // Bluetooth 全体が止まると、心拍計ごとの切断の知らせが来ないことがある。小窓にも前の心拍を残さない
+            for id in wanted {
+                links[id, default: 0] += 1
+                onState?(id.uuidString, "reconnecting")
+            }
+            return
+        }
         for id in wanted where peripherals[id]?.state != .connected { connect(id) }
         if scanning { startScan() }
     }
@@ -166,6 +176,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        links[p.identifier, default: 0] += 1
         guard wanted.contains(p.identifier) else { return }
         emitState(p.identifier, "reconnecting")
         c.connect(p, options: nil)
@@ -202,7 +213,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         if recording {
             samples.append([Date().timeIntervalSince1970 * 1000, id, m.bpm])
         }
-        events?.emit(["type": "hr", "id": id, "bpm": m.bpm,
+        events?.emit(["type": "hr", "id": id, "bpm": m.bpm, "link": links[p.identifier] ?? 0,
                       "contact": m.contact.map { $0 as Any } ?? NSNull(), "rr": m.rr])
     }
 
