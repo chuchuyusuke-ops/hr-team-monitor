@@ -113,6 +113,8 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         if state == "forgotten" { live.removeValue(forKey: id); return }
         var l = live[id] ?? Live()
         l.state = state
+        // 切れたら前の心拍を使わない。つなぎ直しても、新しい心拍が届くまでは数字を出さない
+        if state != "connected" { l.bpm = 0; l.at = nil; l.contact = nil }
         live[id] = l
     }
 

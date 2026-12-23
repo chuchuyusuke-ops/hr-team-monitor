@@ -80,6 +80,8 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
 
     func startScan() {
         scanning = true
+        // 探す画面に、Bluetooth が使えない理由を出せるように、今の状態を先に知らせる（使えるようになったら自動で探し直す）
+        events?.emit(["type": "bt", "state": Self.stateName(central.state)])
         guard central.state == .poweredOn else { return }
         central.scanForPeripherals(withServices: [Self.hrService], options: nil)
         // ほかのアプリなどで既につながっている心拍計も候補に出す

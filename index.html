@@ -190,6 +190,11 @@
   @keyframes steam { 0% { opacity: 0; transform: translateY(40%) scale(.5); } 30% { opacity: .95; } 100% { opacity: 0; transform: translateY(-120%) scale(1.2); } }
   /* ひまりちゃんの待機画面（通常待機だけ。記録中・タイマー中はふつうの表示） */
   #vMonitor.welcome .statPill, #vMonitor.welcome .recCard, #vMonitor.welcome .addRow { display: none; }
+  #vMonitor.noAth .statPill { display: none; }   /* 「つながっていません」は、まん中の案内1つにまとめる */
+  #vMonitor.noAth .empty { align-self: stretch; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; } #vMonitor.noAth .empty .plain { margin: auto 0; }
+  #vMonitor.noAdd .empty .plainHow { display: none; }
+  #scanMsg { margin-top: 10px; padding: 10px 14px; border-radius: 14px; background: #fff4cf; color: #6b4f00; font-size: 14px; line-height: 1.6; }
+  #rMsg { min-height: 1.5em; margin-top: 6px; font-size: 14px; font-weight: 800; line-height: 1.5; color: #1c7a43; text-align: right; } #rMsg.bad { color: #b3261e; }
   #vMonitor:not(.welcome) .empty .wel, #vMonitor.welcome .empty .plain { display: none; }
   #vMonitor.welcome .empty { align-self: stretch; display: flex; flex-direction: column; min-height: 0; padding: 0; line-height: 1.5; overflow-y: auto; }
   .wel { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
@@ -476,6 +481,15 @@
     #vTimer .vHead { display: none; }
     .statPill .hint { flex-basis: auto; margin: 0; }
     #tabs button { min-height: 44px; flex-direction: row; gap: 6px; }
+    #warn { box-sizing: border-box; max-height: 54px; overflow-y: auto; padding: 6px 14px 0; font-size: 12px; line-height: 16px; margin-bottom: 6px; }   /* 3行ぶん。続きは枠の中でスクロール */
+    /* 選手がいないとき：操作（記録・タイマー・追加）は動かさず、まん中の案内だけスクロール */
+    #vMonitor.noAth .mBody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+    #vMonitor.noAth .mBody > * { grid-column: 1 / -1; }
+    #vMonitor.noAth.tOn .mBody > .recCard { grid-column: 1; }
+    #vMonitor.noAth.tOn .mBody > #tbar { grid-column: 2; }
+    #vMonitor.noAth .recCard { padding-left: 12px; gap: 6px; } #vMonitor.noAth .recCard .rs { font-size: 13px; } #vMonitor.noAth .recCard button { font-size: 15px; padding: 8px 14px; white-space: nowrap; } #vMonitor.noAth .recCard .rt { font-size: 18px; } #vMonitor.noAth .recCard .rs { white-space: nowrap; }
+    #vMonitor.noAth #tbar { gap: 4px; } #vMonitor.noAth #tbar .tLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; } #vMonitor.noAth #tbar .tTime { min-width: max-content; }
+    #vMonitor.noAth .empty { line-height: 1.4; font-size: 14px; padding-top: 0; padding-bottom: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition-duration: .001s !important; }
@@ -608,7 +622,7 @@
     </div>
     <label id="fCharaL">キャラ（心拍に合わせて表情が変わります）</label>
     <input type="hidden" id="fChara"><div class="charaPick" id="fCharaPick" role="radiogroup" aria-labelledby="fCharaL"></div>
-    <div class="row"><button value="cancel">キャンセル</button><button value="ok" class="primary">保存</button></div>
+    <div class="row"><button type="button" value="cancel" id="fCancel">キャンセル</button><button value="ok" class="primary">保存</button></div>
     <button type="button" id="fRemove" class="danger">この心拍計を画面から外す</button>
     <p class="smallNote">外しても、選手の名前・写真・これまでの記録は消えません。</p>
   </form>
@@ -686,6 +700,7 @@
     <label for="rAge">年齢</label><input id="rAge" type="number" min="5" max="100">
     <label id="rCharaL">キャラ</label><input type="hidden" id="rChara"><div class="charaPick" id="rCharaPick" role="radiogroup" aria-labelledby="rCharaL"></div>
     <div class="row"><button type="button" id="rCancel" hidden>やめる</button><button type="button" class="primary" id="rSave">＋ 名簿に追加</button></div>
+    <div id="rMsg" role="status"></div>
   </div>
   <div class="row"><button type="button" id="rosterClose">閉じる</button></div>
 </dialog>
@@ -693,7 +708,8 @@
 <!-- iPhoneアプリ版：近くの心拍計を探す -->
 <dialog id="scanDlg">
   <div class="dTitle">💓 近くの心拍計</div>
-  <div style="font-size:13px;color:var(--muted);margin-top:4px">着けて電源を入れると、ここに出てきます。タップでつなぎます。</div>
+  <div id="scanHint" style="font-size:13px;color:var(--muted);margin-top:4px">着けて電源を入れると、ここに出てきます。タップでつなぎます。</div>
+  <div id="scanMsg" role="status" hidden></div>
   <div id="scanList"></div>
   <div class="row"><button id="scanClose">閉じる</button></div>
 </dialog>
@@ -834,7 +850,8 @@ window.__nativeHR = (ev) => {
     case "state": {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
-      t.connected = ev.state === "connected";
+      // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
+      if (ev.state === "connected") t.connected = true; else markDisconnected(t);
       t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
       updateTile(t); setStatus(`${athletes.size}台`); renderScanList(); break;
     }
@@ -851,12 +868,38 @@ window.__nativeHR = (ev) => {
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "pipState": if (window.__pipState) window.__pipState(ev); break;
     case "pro": if (window.__proEvent) window.__proEvent(ev); break;
-    case "bt": if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
+    case "bt": setBtState(ev.state);
+               if ($("scanDlg").open) break;   // 理由はダイアログの中に出ている
+               if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
   }
 };
+// iPhone 側の Bluetooth の状態（最後に知らせてきたもの）。使えないときは、探す画面に理由と直し方を出す
+let btState = "";
+const BT_HELP = {
+  unauthorized: ["Bluetoothが許可されていません", "iPhone・iPadの「設定」→「アプリ」→「ぴこは～と」を開いて、「Bluetooth」をオンにしてください（「設定」の一覧に「ぴこは～と」が直接出る機種もあります）。"],
+  poweredOff: ["Bluetoothがオフになっています", "コントロールセンターか「設定」→「Bluetooth」で、オンにしてください。オンになると、自動で探し始めます。"],
+  unsupported: ["この端末ではBluetoothの心拍計を使えません", "ほかのiPhone・iPadでお試しください。"],
+  resetting: ["Bluetoothを準備しています…", "少しお待ちください。準備ができると、自動で探し始めます。"],
+};
+function setBtState(st) {
+  btState = st;
+  if (BT_HELP[st]) {
+    nativeFound.clear();   // 使えない間は、前に見つけた心拍計を選ばせない
+    // Bluetooth が切れると、心拍計ごとの切断の知らせが来ないことがある。前の心拍を残さない
+    for (const a of athletes.values()) if (a.device?.native && a.connected) { markDisconnected(a); a.connMsg = "再接続中"; updateTile(a); }
+  }
+  renderScanList();
+}
 function renderScanList() {
   if (!NATIVE || !$("scanDlg").open) return;
+  const why = BT_HELP[btState];
+  $("scanMsg").hidden = !why; $("scanHint").hidden = !!why;
+  const msg = why ? `${why[0]}\n${why[1]}` : "";
+  if ($("scanMsg").dataset.msg !== msg) {   // 同じ内容を何度も読み上げない
+    $("scanMsg").dataset.msg = msg; $("scanMsg").innerHTML = why ? `<b>${why[0]}</b><br>${why[1]}` : "";
+  }
+  if (why) { $("scanList").innerHTML = ""; return; }
   const list = [...nativeFound.values()].filter((d) => !athletes.get("ble:" + d.id)?.connected);
   $("scanList").innerHTML = list.length ? "" : `<div class="searching">さがしています…</div>`;
   for (const d of list) {
@@ -993,8 +1036,8 @@ function manualReconnect(a) {
   if (a.demoRun) { clearInterval(a.demoTimer); a.demoRun(); }   // デモ：止まった数字をまた流す
   else if (NATIVE && a.device?.native) native({ cmd: "connect", id: a.device.id });
   else if (a.device?.gatt) {
-    if (!a.device.gatt.connected) { a.connected = false; clearTimeout(a.reconnectTimer); reconnect(a, 0); }
-    else connectGatt(a).catch(() => { a.connected = false; reconnect(a, 0); });
+    if (!a.device.gatt.connected) { markDisconnected(a); clearTimeout(a.reconnectTimer); reconnect(a, 0); }
+    else connectGatt(a).catch(() => { markDisconnected(a); reconnect(a, 0); });
   }
   updateTile(a);
   setTimeout(() => updateTile(a), 8100);
@@ -1032,6 +1075,8 @@ function editAthlete(a) {
     if (!confirm(`「${p.name || "この心拍計"}」を画面から外しますか？\n（選手の情報や記録は消えません）`)) return;
     dlg.close("cancel"); removeAthlete(a);
   };
+  dlg.returnValue = "";   // 前に「保存」した結果が残っていると、Esc で閉じても保存されてしまう
+  $("fCancel").onclick = () => dlg.close("cancel");   // 入力が途中・まちがいでも、確かめずに閉じる
   dlg.onclose = () => {
     if (dlg.returnValue !== "ok") return;
     profiles[a.key] = { name: $("fName").value.trim() || p.name,
@@ -1043,6 +1088,12 @@ function editAthlete(a) {
   dlg.showModal();
 }
 
+// 接続が切れた：前の接続の心拍・RR・受信時刻を無効にする。
+// つなぎ直しても、新しい心拍が届くまでは「信号待ち」・記録は空欄（前の値をもう一度記録しない）
+function markDisconnected(a) {
+  a.connected = false;
+  a.bpm = 0; a.last = 0; a.lastRR = null; a.contact = null;
+}
 function onSample(a, bpm, contact, rr) {
   a.bpm = bpm; a.last = Date.now(); a.contact = contact;
   if (rr && rr.length) a.lastRR = Math.round(rr[rr.length - 1]);
@@ -1326,7 +1377,7 @@ function renderEmpty() {
           <button class="welHelp" type="button" id="welHelp">？ つながらないときは</button>
         </div>
       </div>
-      <div class="plain"><b>心拍計はつながっていません</b><br>下の「＋ 心拍計を追加」からつないでください。</div>`;
+      <div class="plain"><b>心拍計はつながっていません</b><span class="plainHow"><br>下の「＋ 心拍計を追加」からつないでください。</span></div>`;
     e.querySelector("#welAdd").onclick = addDevice;
     e.querySelector("#welDemo").onclick = addDemo;
     e.querySelector("#welHelp").onclick = () => $("connHelp").showModal();
@@ -1340,8 +1391,10 @@ function renderEmpty() {
 function updateWelcome() {
   const idle = athletes.size === 0 && !recording && !$("tbar").classList.contains("on");
   const v = $("vMonitor");
+  v.classList.toggle("noAth", athletes.size === 0 && !idle); v.classList.toggle("tOn", $("tbar").classList.contains("on"));
   if (v.classList.contains("welcome") !== idle) { v.classList.toggle("welcome", idle); layoutGrid(); }
   const w = $("welAdd"); if (w) w.disabled = $("addBtn").disabled;
+  v.classList.toggle("noAdd", $("addBtn").disabled);   // 追加ボタンが使えないブラウザでは「下の＋から」と案内しない
 }
 
 // ---- Bluetooth connect ----
@@ -1375,7 +1428,7 @@ async function attachDevice(device) {
   if (!device._hrListener) {
     device._hrListener = true;
     device.addEventListener("gattserverdisconnected", () => {
-      a.connected = false; a.connMsg = "再接続中"; updateTile(a);
+      markDisconnected(a); a.connMsg = "再接続中"; updateTile(a);
       if (!a.removed) reconnect(a, 1);
     });
   }
@@ -1435,10 +1488,10 @@ document.addEventListener("visibilitychange", () => {
   hiddenAt = 0;
   for (const a of athletes.values()) {
     if (!a.device || a.removed) continue;
-    if (!a.connected || !a.device.gatt.connected) { a.connected = false; reconnect(a, 0); }
+    if (!a.connected || !a.device.gatt.connected) { markDisconnected(a); reconnect(a, 0); }
     else if (Date.now() - a.last > 3000) {
       // つながったまま受信だけ止まっている場合は受信を登録し直す
-      connectGatt(a).catch(() => { a.connected = false; reconnect(a, 0); });
+      connectGatt(a).catch(() => { markDisconnected(a); reconnect(a, 0); });
     }
   }
   if (away >= 3) toast(`画面を離れていた ${away}秒間は、測定が止まっていた可能性があります。` +
@@ -1706,6 +1759,8 @@ function showRecState(sec) {
 
 async function toggleRec() {
   const btn = $("recBtn");
+  // 選手がいないまま始めると、中身のない記録になる（確かめるのは開始のときだけ。停止はいつでもできる）
+  if (!recording && !athletes.size) { toast("心拍計をつなぐか、4人のデモを始めると記録できます"); return; }
   if (!recording && needPro("練習の記録")) return;
   if (!recording) {
     recording = { id: Date.now(), start: Date.now(), end: Date.now(), t: [], hr: {}, people: {} };
@@ -1776,7 +1831,7 @@ async function openHistory() {
     $("bkIn").onclick = () => { $("bkInput").value = ""; $("bkInput").click(); };
   };
   if (!list.length) {
-    body.innerHTML = tools + `<div class="rvEmpty"><img class="himari" src="${HIMARI_IMG}" alt=""><br>まだ記録がありません。<br>モニターの「● 記録開始」で記録すると、ここに残ります。<br>心拍計なしで「＋ 練習メモだけ書く」もできます。</div>`;
+    body.innerHTML = tools + `<div class="rvEmpty"><img class="himari" src="${HIMARI_IMG}" alt=""><br>まだ記録がありません。<br>心拍計をつなぐか、4人のデモを始めると、モニターに「● 記録開始」が表示されます。<br>心拍計なしで「＋ 練習メモだけ書く」もできます。</div>`;
     bindTools();
     return;
   }
@@ -2783,7 +2838,10 @@ $("proClose").onclick = () => $("proDlg").close();
 // ---- チーム名簿（名前・年齢・キャラ）：設定から登録し、選手の設定で選ぶ ----
 const ROSTER_KEY = "hrTeamMonitor.roster.v1";
 let roster = (() => { try { const v = JSON.parse(localStorage.getItem(ROSTER_KEY) || "[]"); return Array.isArray(v) ? v.filter((x) => x && typeof x.name === "string") : []; } catch { return []; } })();
-const saveRoster = () => { try { localStorage.setItem(ROSTER_KEY, JSON.stringify(roster)); } catch { alert("保存できる容量を超えました"); } };
+// 保存できたときだけ名簿を入れかえる（できなければ、前の名簿のまま false を返す）
+const saveRoster = (next) => { try { localStorage.setItem(ROSTER_KEY, JSON.stringify(next)); roster = next; return true; } catch { return false; } };
+// 結果は名簿の画面の中に出す（下からの通知は、ダイアログのうしろに隠れるため）
+const rosterMsg = (text, bad) => { const m = $("rMsg"); m.textContent = text; m.classList.toggle("bad", !!bad); if (text) m.scrollIntoView({ block: "nearest" }); };
 let rEditing = null;   // 編集中の選手の id（null なら追加）
 buildCharaPick("fChara"); buildCharaPick("rChara"); setChara("fChara", ""); setChara("rChara", "");
 function renderRoster() {
@@ -2796,11 +2854,13 @@ function renderRoster() {
     row.querySelector(".rTxt").textContent = r.name;
     if (r.age) { const sm = document.createElement("small"); sm.textContent = `${r.age}歳`; row.querySelector(".rTxt").appendChild(sm); }
     const [ed, del] = row.querySelectorAll("button");
-    ed.onclick = () => { rEditing = r.id; $("rName").value = r.name; $("rAge").value = r.age || ""; setChara("rChara", c);
+    ed.onclick = () => { rosterMsg(""); rEditing = r.id; $("rName").value = r.name; $("rAge").value = r.age || ""; setChara("rChara", c);
                          $("rFormTitle").textContent = `「${r.name}」を編集`; $("rSave").textContent = "保存"; $("rCancel").hidden = false; $("rName").focus(); };
     del.onclick = () => {
       if (!confirm(`「${r.name}」を名簿から消しますか？\n（画面のタイル・これまでの記録は消えません）`)) return;
-      roster = roster.filter((x) => x.id !== r.id); saveRoster(); if (rEditing === r.id) resetRosterForm(); renderRoster();
+      if (!saveRoster(roster.filter((x) => x.id !== r.id))) { rosterMsg("名簿を保存できませんでした。もう一度お試しください。", true); return; }
+      if (rEditing === r.id) resetRosterForm();
+      renderRoster(); rosterMsg(`「${r.name}」を名簿から消しました（いま${roster.length}人）`);
     };
     box.appendChild(row);
   }
@@ -2811,16 +2871,17 @@ function resetRosterForm() {
 }
 $("rSave").onclick = () => {
   const name = $("rName").value.trim();
-  if (!name) { toast("名前を入れてください"); $("rName").focus(); return; }
+  if (!name) { rosterMsg("名前を入れてください", true); $("rName").focus(); return; }
   const age = $("rAge").value ? String(Math.max(5, Math.min(100, Math.round(Number($("rAge").value))))) : "";
   const item = { id: rEditing || Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, age, chara: $("rChara").value };
   const i = roster.findIndex((x) => x.id === item.id);
-  if (i >= 0) roster[i] = item; else roster.push(item);
-  saveRoster(); toast(i >= 0 ? `「${name}」を保存しました` : `「${name}」を名簿に追加しました`);
+  const next = i >= 0 ? roster.map((x, n) => (n === i ? item : x)) : [...roster, item];
+  if (!saveRoster(next)) { rosterMsg("保存できませんでした（端末に保存できる容量を超えました）。選手の写真を減らしてから、もう一度押してください。", true); return; }   // 入力はそのまま残す
   resetRosterForm(); renderRoster();
+  rosterMsg(i >= 0 ? `✓「${name}」を保存しました` : `✓「${name}」を名簿に追加しました（いま${roster.length}人）`);
 };
-$("rCancel").onclick = resetRosterForm;
-$("rosterBtn").onclick = () => { $("setDlg").close(); resetRosterForm(); renderRoster(); $("rosterDlg").showModal(); };
+$("rCancel").onclick = () => { resetRosterForm(); rosterMsg(""); };
+$("rosterBtn").onclick = () => { $("setDlg").close(); resetRosterForm(); rosterMsg(""); renderRoster(); $("rosterDlg").showModal(); };
 $("rosterClose").onclick = () => $("rosterDlg").close();
 // 選手の設定：名簿から選ぶと、名前・年齢・キャラを入れる（写真・最大心拍数はそのまま）
 function fillRosterPick() {
