@@ -33,7 +33,7 @@ jobs:
     # TestFlight に送るのは main ブランチのときだけ（作業ブランチからは配布しない）。
     # upload=no の手動実行は、送らずに確認だけするので、作業ブランチでも動かせる
     if: github.ref == 'refs/heads/main' || github.event.inputs.upload == 'no' || github.event.inputs.upload == 'status' || github.event.inputs.upload == 'store' || github.event.inputs.upload == 'store-apply'
-    runs-on: macos-15-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
+    runs-on: macos-26-intel   # arm64 の Mac が混んで取れないことがあるため Intel 版
     timeout-minutes: 40
     env:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
