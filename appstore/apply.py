@@ -8,8 +8,8 @@ import jwt
 ROOT = os.path.dirname(os.path.abspath(__file__))
 META = json.load(open(os.path.join(ROOT, "metadata.json"), encoding="utf-8"))
 SHOTS = {   # 画面の種類 → ファイル（並べる順）
-    "APP_IPHONE_67": ["iphone-1-monitor.png", "iphone-2-timer.png", "iphone-3-monitor-timer.png"],
-    "APP_IPAD_PRO_3GEN_129": ["ipad-1-monitor.png", "ipad-2-timer.png", "ipad-3-monitor-timer.png"],
+    "APP_IPHONE_67": ["iphone-1-monitor.png", "iphone-2-timer.png", "iphone-3-monitor-timer.png", "iphone-4-welcome.png"],
+    "APP_IPAD_PRO_3GEN_129": ["ipad-1-monitor.png", "ipad-2-timer.png", "ipad-3-monitor-timer.png", "ipad-4-welcome.png"],
 }
 
 kid = os.environ["ASC_KEY_ID"].strip(); iss = os.environ["ASC_ISSUER_ID"].strip()

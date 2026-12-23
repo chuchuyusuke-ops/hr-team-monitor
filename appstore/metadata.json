@@ -1,7 +1,7 @@
 {
   "locale": "ja",
   "name": "ぴこは～と",
-  "version": "1.1",
+  "version": "1.2",
   "subtitle": "チームの心拍をひと目で",
   "privacyPolicyUrl": "https://chuchuyusuke-ops.github.io/hr-team-monitor/privacy.html",
   "supportUrl": "https://chuchuyusuke-ops.github.io/hr-team-monitor/support.html",
@@ -9,11 +9,11 @@
   "secondaryCategory": "SPORTS",
   "keywords": "心拍,心拍数,心拍計,ハートレート,バドミントン,部活,チーム,練習,タイマー,インターバル,ゾーン,トレーニング",
   "promotionalText": "練習中のみんなの心拍数を、ゾーンの色で大きく表示。タイマーの声「スタート！」「5秒！」で練習をリードします。",
-  "description": "ぴこは～とは、チームの練習中に、選手みんなの心拍数をひとつの画面で見るためのアプリです。\n\n胸に着けるタイプなどの Bluetooth 心拍計（標準の心拍プロファイルに対応したもの）を、何台でもつないで使えます。\n\n■ ひと目でわかるモニター\n・選手ごとに心拍数と最大心拍数に対する割合を大きく表示\n・ウォームアップ・脂肪燃焼・持久力・スピード・全力のゾーンを、遠くからでもわかる色で表示\n・名前・写真・最大心拍数（または年齢）を選手ごとに設定\n\n■ 練習のタイマー\n・ストップウォッチ、カウントダウン、インターバル（練習と休憩のくり返し）、選手交代\n・「スタート！」「5秒！」の声と、ピッ・ホイッスルの音でお知らせ\n\n■ 記録\n・練習中の心拍を記録して、あとから平均・最高・ゾーンの時間を確認\n・メモを残したり、CSV で書き出したり\n・画面を消している間の心拍も受け取って記録\n・iCloud で iPhone と iPad の記録をそろえる（設定でオンにしたときだけ）\n\n■ 小窓\n・設定でオンにすると、ほかのアプリを使っている間も、心拍とタイマーを画面のすみの小窓に表示\n\n■ プライバシー\n・アカウント登録は不要です\n・記録は端末の中（iCloud 同期をオンにしたときはあなたの iCloud）に保存され、開発者には送られません\n\n※ 心拍計は別にご用意ください。心拍計なしで試せるデモもあります。\n※ このアプリは医療機器ではありません。表示される値は目安です。体調に不安があるときは、運動をやめて医療機関にご相談ください。",
+  "description": "ぴこは～とは、チームの練習中に、選手みんなの心拍数をひとつの画面で見るためのアプリです。\n\n胸に着けるタイプなどの Bluetooth 心拍計（標準の心拍プロファイルに対応したもの）をつないで使えます（2台目からは有料機能）。\n\n■ ひと目でわかるモニター\n・選手ごとに心拍数と最大心拍数に対する割合を大きく表示\n・ウォームアップ・脂肪燃焼・持久力・スピード・全力のゾーンを、遠くからでもわかる色で表示\n・名前・写真・最大心拍数（または年齢）を選手ごとに設定\n・心拍に合わせて表情やポーズが変わるキャラ（16人）\n・チーム名簿に選手を登録しておけば、心拍計をつないだあとに選ぶだけ\n\n■ 練習のタイマー\n・ストップウォッチ、カウントダウン、インターバル（練習と休憩のくり返し）、選手交代\n・「スタート！」「1人目！」「5秒！」の声と、ピッ・ホイッスルの音でお知らせ\n\n■ 記録\n・練習中の心拍を記録して、あとから平均・最高・ゾーンの時間を確認\n・メモを残したり、CSV で書き出したり\n・画面を消している間の心拍も受け取って記録\n・iCloud で iPhone と iPad の記録をそろえる（設定でオンにしたときだけ）\n\n■ 小窓\n・設定でオンにすると、ほかのアプリを使っている間も、心拍とタイマーを画面のすみの小窓に表示\n\n■ 有料機能（買い切り 500円）\n・心拍計を2台以上つなぐ、カウントダウン、インターバル、練習の記録\n・心拍計1台、ストップウォッチ、デモ、これまでの記録を見るのは無料です\n\n■ プライバシー\n・アカウント登録は不要です\n・記録は端末の中（iCloud 同期をオンにしたときはあなたの iCloud）に保存され、開発者には送られません\n\n※ 心拍計は別にご用意ください。心拍計なしで試せるデモもあります。\n※ このアプリは医療機器ではありません。表示される値は目安です。体調に不安があるときは、運動をやめて医療機関にご相談ください。",
   "contentRights": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
   "releaseType": "MANUAL",
-  "reviewNotes": "This app shows the heart rates of several team members at once during practice, using standard Bluetooth heart rate monitors (Heart Rate Service 0x180D). No account or login is required.\n\nHow to review without a heart rate monitor: tap the gear icon (top right) and choose \"デモで試す\" (Try demo). Four simulated athletes appear and their heart rates change over time. The timer is on the second tab (タイマー). Records are on the third tab (きろく): tap \"記録開始\" on the first tab to record, then stop.\n\nBackground modes:\n- bluetooth-central: keeps receiving heart rate data from the monitors while the screen is off during practice, so the recording has no gaps.\n- audio (Audio, AirPlay, and Picture in Picture): used only for the optional Picture in Picture window, which shows the athletes' heart rates and the practice timer while the coach uses another app. It is off by default (Settings > \"ほかのアプリを使うとき小窓で表示\") and uses AVPictureInPictureController with AVSampleBufferDisplayLayer. The app does not play audio in the background.\n\niCloud: optional sync of practice records between the user's own iPhone and iPad (iCloud Drive), off by default.\n\nThis app is not a medical device; it states this in the app and in the description.",
-  "whatsNew": "・タイマーのスタートを上の大きなボタンにしました（下までスクロールしなくても押せます）\n・タイマーの「リセット」と「終わる」を、見やすいボタンにしました\n・心拍計のタイルの右下のボタンを2回タップすると、画面から外せるようにしました",
+  "reviewNotes": "This app shows the heart rates of several team members at once during practice, using standard Bluetooth heart rate monitors (Heart Rate Service 0x180D). No account or login is required.\n\nHow to review without a heart rate monitor: on the first screen tap \"4人のデモを試す\" (Try a 4-person demo), or tap the gear icon (top right) and choose \"デモで試す\". Four simulated athletes appear and their heart rates change over time. The timer is on the second tab (タイマー). Records are on the third tab (きろく): with the demo running, tap \"記録開始\" on the first tab to record, then stop. Countdown, Interval, recording and a second heart rate monitor are part of the one-time in-app purchase (see the in-app purchase review note).\n\nBackground modes:\n- bluetooth-central: keeps receiving heart rate data from the monitors while the screen is off during practice, so the recording has no gaps.\n- audio (Audio, AirPlay, and Picture in Picture): used only for the optional Picture in Picture window, which shows the athletes' heart rates and the practice timer while the coach uses another app. It is off by default (Settings > \"ほかのアプリを使うとき小窓で表示\") and uses AVPictureInPictureController with AVSampleBufferDisplayLayer. The app does not play audio in the background.\n\niCloud: optional sync of practice records between the user's own iPhone and iPad (iCloud Drive), off by default.\n\nThis app is not a medical device; it states this in the app and in the description.",
+  "whatsNew": "・案内役の「ひまりちゃん」が登場。心拍計のつなぎ方を案内します\n・キャラに「にっこりチーム」8人を追加。絵を見て選べるようになりました\n・チーム名簿：選手の名前・年齢・キャラを登録しておき、心拍計ごとに選べます\n・インターバル（2人以上）に交代の時間と「1人目！」〜「8人目！」の声\n・有料機能（買い切り500円）：心拍計2台以上・カウントダウン・インターバル・記録",
   "iap": {
     "productId": "jp.hrteammonitor.app.pro",
     "refName": "有料機能（買い切り）",
@@ -21,7 +21,7 @@
     "territory": "JPN",
     "name": "有料機能",
     "description": "心拍計2台以上・カウントダウン・インターバル・記録",
-    "reviewNote": "Non-consumable unlock. In the app: open the Timer tab and tap Countdown or Interval, or tap the record button, to show the purchase sheet. Free features: one heart rate monitor, stopwatch, demo mode, viewing past records. Restore Purchases is in the sheet and in Settings.",
+    "reviewNote": "Non-consumable unlock. In the app: open the Timer tab and tap Countdown or Interval to show the purchase sheet. The record button appears on the first tab once a heart rate monitor or the demo (\"4人のデモを試す\") is shown; tapping it also shows the purchase sheet. Free features: one heart rate monitor, stopwatch, demo mode, viewing past records. Restore Purchases is in the sheet and in Settings.",
     "screenshot": "iap/review.png"
   }
 }

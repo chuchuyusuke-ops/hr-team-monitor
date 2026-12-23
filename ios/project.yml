@@ -23,7 +23,7 @@ targets:
         CFBundleDisplayName: ぴこは～と
         CFBundleDevelopmentRegion: ja
         CFBundleLocalizations: [ja]
-        CFBundleShortVersionString: "1.1"
+        CFBundleShortVersionString: "1.2"
         CFBundleVersion: "1"
         UILaunchScreen: {}
         UIBackgroundModes: [bluetooth-central, audio]   # audio：小窓（ピクチャ・イン・ピクチャ）に必要
