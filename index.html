@@ -853,7 +853,7 @@ window.__nativeHR = (ev) => {
       if (ev.link < t.link) break;   // 前の接続の知らせが遅れて届いただけ
       checkLink(t, ev.link); releaseHold(t, ev.seq);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
-      if (ev.state === "connected") { t.connected = true; useNewest(t); } else markDisconnected(t);
+      if (ev.state === "connected") { t.connected = true; useNewest(t); fillHeld(t); } else markDisconnected(t);
       t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
       updateTile(t); setStatus(`${athletes.size}台`); renderScanList(); break;
     }
@@ -935,6 +935,8 @@ function holdAll() {
 function releaseHold(a, seq) { if (a.hold && (seq === undefined || seq >= a.hold)) a.hold = 0; }
 const syncPending = () => !!samplesPending || [...athletes.values()].some((a) => a.hold);
 const liveBpm = (a, now) => (a.connected && !a.hold && now - a.last <= 5000 ? a.bpm : 0);
+// 記録に使ってよいか：保留中と、裏の記録がまだ届いていない間の「戻る前の値」は使わない（もっと新しい実測値が裏にあるかもしれない）
+const unsure = (a) => !!a.hold || (!!samplesPending && !!a.device?.native && a.last < resumedAt);
 function askNative() {
   lastAsk = Date.now(); syncSeq++;
   native({ cmd: "sync", seq: syncSeq });
@@ -962,7 +964,7 @@ function backfill(ev) {
     const a = athletes.get("ble:" + id);
     if (a && (!a.newest || t >= a.newest.t)) a.newest = { t, bpm, link };
   }
-  for (const a of athletes.values()) if (a.newest) { useNewest(a); updateTile(a); }
+  for (const a of athletes.values()) { if (a.newest) { useNewest(a); updateTile(a); } fillHeld(a); }
   const r = [recording, finishing].find((x) => x && (ev.since === undefined || ev.since === x.start));
   if (r) {
     const n = mergeSamples(r, samples);
@@ -977,6 +979,16 @@ function useNewest(a) {
   if (!n || !a.connected || n.t <= a.last) return;
   if (n.link === undefined ? !a.last : n.link !== a.link) return;
   a.bpm = n.bpm; a.last = n.t; a.lastRR = null; a.contact = null;
+}
+// 戻ってから返事が届くまでのわずかな間に、毎秒の記録が重なって空欄になった行：
+// 1秒以内にいまの接続を確かめられたら、いつもの規則（5秒以内に受けた値）で入れる。返事が遅いときは推測で埋めない
+function fillHeld(a) {
+  const h = a.heldRow;
+  if (!h || a.hold || samplesPending || !a.connected || h.r !== recording || Date.now() - h.at > 1000) return;
+  if (!a.last || a.last > h.at || h.at - a.last > 5000) return;
+  const i = h.r.t.lastIndexOf(h.off);
+  if (i >= 0 && h.r.hr[a.key] && h.r.hr[a.key][i] == null) h.r.hr[a.key][i] = a.bpm;
+  a.heldRow = null;
 }
 // 心拍の知らせが遅れて届き、測ったあとに毎秒の記録がもう済んでいた：測った秒の行に入れる
 function lateHr(ev) {
@@ -1836,7 +1848,8 @@ function tick() {
     if (!same) r.t.push(off);
     for (const a of athletes.values()) {
       if (!r.hr[a.key]) { r.hr[a.key] = new Array(at).fill(null); r.people[a.key] = snapshotPerson(a.key); }
-      r.hr[a.key][at] = liveBpm(a, now) || (same ? r.hr[a.key][at] ?? null : null);
+      r.hr[a.key][at] = (unsure(a) ? 0 : liveBpm(a, now)) || (same ? r.hr[a.key][at] ?? null : null);
+      if (unsure(a)) a.heldRow = { r, off, at: now };
     }
     for (const k in r.hr) if (r.hr[k].length < r.t.length) r.hr[k].push(null);  // 外された選手
     r.end = now;
