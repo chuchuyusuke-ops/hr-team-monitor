@@ -67,7 +67,10 @@
 ![iPad](ipad.jpg)
 
 ## 4. iOS 確認ビルド（upload=no）
-**実行待ち**：[GitHub Actions #59](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51596245057)。結果が出たらここを書きかえます。
+**成功**：[GitHub Actions #60](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51598761474)
+- ビルドしたコミット：`63ac318`（アプリのコードは `27837e6` と同じ。違いは報告書と画像だけ）
+- `macos-26-intel`、Xcode 26.6、`ARCHIVE SUCCEEDED`、`EXPORT SUCCEEDED`、`UPLOAD: no`（TestFlight には送っていません）
+- [#59](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51596245057) は GitHub が Mac を割り当てられず、始まる前に終了（コードのエラーではありません）
 
 ## 5. 実機で確認が必要なもの
 1. 声の聞こえ方：16本の内容・高さ・語尾、体育館での音量、ピッ・ホイッスルとの大きさの差
