@@ -850,15 +850,16 @@ window.__nativeHR = (ev) => {
     case "state": {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
-      checkLink(t, ev.link);
+      if (ev.link < t.link) break;   // 前の接続の知らせが遅れて届いただけ
+      checkLink(t, ev.link); releaseHold(t, ev.seq);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
-      if (ev.state === "connected") t.connected = true; else markDisconnected(t);
+      if (ev.state === "connected") { t.connected = true; useNewest(t); } else markDisconnected(t);
       t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
       updateTile(t); setStatus(`${athletes.size}台`); renderScanList(); break;
     }
-    case "hr": if (a) { checkLink(a, ev.link); a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || []); } break;
+    case "hr": if (a && !(ev.link < a.link)) { checkLink(a, ev.link); releaseHold(a, ev.t >= resumedAt ? undefined : ev.seq); a.connected = true; onSample(a, ev.bpm, ev.contact, ev.rr || [], ev.t); } lateHr(ev); break;
     case "battery": if (a) { a.battery = ev.level; updateTile(a); } break;
-    case "samples": backfill(ev.samples || []); break;
+    case "samples": backfill(ev); break;
     case "cloud":
       if (!cloud.on) break;
       cloud.state = ev.state;
@@ -869,7 +870,7 @@ window.__nativeHR = (ev) => {
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
     case "pipState": if (window.__pipState) window.__pipState(ev); break;
     case "pro": if (window.__proEvent) window.__proEvent(ev); break;
-    case "bt": resumeWaiting = false; setBtState(ev.state);
+    case "bt": setBtState(ev.state);
                if ($("scanDlg").open) break;   // 理由はダイアログの中に出ている
                if (ev.state === "unauthorized") toast("Bluetoothが許可されていません。設定アプリ →「ぴこは～と」→ Bluetooth をオンにしてください");
                else if (ev.state === "poweredOff") toast("Bluetoothがオフになっています"); break;
@@ -921,48 +922,92 @@ function renderScanList() {
   }
 }
 // アプリに戻ってきたとき：状態を取り直し、裏でためていた記録を受け取る
-let lastResume = 0;
-let resumeWaiting = false;   // 画面を離れてから、iPhone 側の今の状態が届くまで。この間は手元の心拍が古いかもしれない
-function nativeAway() { resumeWaiting = true; if (recording) recording.paused = true; }   // 離れている間の記録は iPhone 側がためる
+// 画面を離れたら、機器ごとに手元の心拍を「保留」にする。同じ接続が続いていると確かめるか、新しい心拍が届くまで使わない。
+// 保留の間も記録は止めず、その人だけ空欄にする。遅れて届いた実測値は、あとから該当する時刻に入れる
+let nativeHidden = false, resumedAt = Infinity;   // resumedAt：最後に画面へ戻った時刻。これより後に測った心拍なら、返事を待たずに使ってよい
+let syncSeq = 0, lastAsk = 0, askWait = 0;   // 何回目に聞いたか・最後に聞いた時刻・次に聞き直すまでの時間
+let samplesPending = 0;                      // 裏の記録を待っているなら、聞いた番号
+let finishing = null, finishDone = null;     // 停止したあと、裏の記録の返事を少しだけ待っている記録
+function holdAll() {
+  for (const a of athletes.values()) if (a.device?.native) { a.hold = syncSeq + 1; updateTile(a); }
+}
+// seq：iPhone 側が最後に受けた「聞いた番号」。離れる前に作られて遅れて届いた知らせでは、保留を解かない
+function releaseHold(a, seq) { if (a.hold && (seq === undefined || seq >= a.hold)) a.hold = 0; }
+const syncPending = () => !!samplesPending || [...athletes.values()].some((a) => a.hold);
+const liveBpm = (a, now) => (a.connected && !a.hold && now - a.last <= 5000 ? a.bpm : 0);
+function askNative() {
+  lastAsk = Date.now(); syncSeq++;
+  native({ cmd: "sync", seq: syncSeq });
+  const r = recording || finishing;
+  if (r) { if (!samplesPending) samplesPending = syncSeq; native({ cmd: "getSamples", since: r.start, seq: syncSeq }); }
+}
+function nativeAway() { nativeHidden = true; resumedAt = Infinity; samplesPending = 0; holdAll(); }   // 離れている間の記録は iPhone 側がためる
 function nativeResume() {
-  if (!resumeWaiting && Date.now() - lastResume < 1500) return;   // 二重に呼ばれても1回だけ（まだ返事がなければ、もう一度聞く）
-  lastResume = Date.now(); resumeWaiting = true;
-  native({ cmd: "sync" });
+  const wasHidden = nativeHidden;
+  nativeHidden = false;
+  const now = Date.now();
+  if (wasHidden) resumedAt = now;
+  if (lastTick && now - lastTick > 2500 && now - lastAsk > 2500) { holdAll(); resumedAt = now; }   // 「離れた」の知らせがないまま止められていた
+  if (!syncPending() && now - lastAsk < 1500) return;   // 二重に呼ばれても1回だけ（まだ返事がなければ、もう一度聞く）
+  askWait = 3000; askNative();
   cloudStart();   // ほかの端末で増えた記録を取りに行く
-  if (recording) { recording.paused = true; native({ cmd: "getSamples", since: recording.start }); }
-  const asked = lastResume;   // 返事が来ないときも、3秒で記録を続ける
-  setTimeout(() => {
-    if (asked !== lastResume || document.visibilityState !== "visible") return;
-    resumeWaiting = false; if (recording) recording.paused = false;
-  }, 3000);
 }
 window.__appResumed = nativeResume;
 
-// 画面を消していた間に iPhone 側がためておいた心拍を、記録に取り込む
-function backfill(samples) {
-  const r = recording;
-  if (!r) return;
-  r.paused = false;
-  const lastOff = r.t.length ? r.t[r.t.length - 1] : -1;
-  const nowOff = Math.round((Date.now() - r.start) / 1000);
+// 裏でためた心拍（[時刻, 心拍計, 心拍数, 接続番号]）が届いた
+function backfill(ev) {
+  const samples = ev.samples || [];
+  if (samplesPending && (ev.seq === undefined || ev.seq >= samplesPending)) samplesPending = 0;
+  for (const [t, id, bpm, link] of samples) {
+    const a = athletes.get("ble:" + id);
+    if (a && (!a.newest || t >= a.newest.t)) a.newest = { t, bpm, link };
+  }
+  for (const a of athletes.values()) if (a.newest) { useNewest(a); updateTile(a); }
+  const r = [recording, finishing].find((x) => x && (ev.since === undefined || ev.since === x.start));
+  if (r) {
+    const n = mergeSamples(r, samples);
+    if (n >= 3) toast(`画面を消していた間の記録（${fmtDur(n)}）を取り込みました`);
+    if (n && r === recording) { touch(r); db.put(r).catch(() => {}); }
+  }
+  if (finishDone && !samplesPending) finishDone();
+}
+// いまの接続で受け取った心拍だけを、現在の値に使う（前の接続のものは、その時刻の記録にだけ残す）
+function useNewest(a) {
+  const n = a.newest;
+  if (!n || !a.connected || n.t <= a.last) return;
+  if (n.link === undefined ? !a.last : n.link !== a.link) return;
+  a.bpm = n.bpm; a.last = n.t; a.lastRR = null; a.contact = null;
+}
+// 心拍の知らせが遅れて届き、測ったあとに毎秒の記録がもう済んでいた：測った秒の行に入れる
+function lateHr(ev) {
+  const r = recording || finishing;
+  if (r && ev.t && ev.t <= lastTick && athletes.has("ble:" + ev.id)) mergeSamples(r, [[ev.t, ev.id, ev.bpm]]);
+}
+// 実測値を、測った秒の行に入れる。行がなければ作り、すでに値がある所は変えない。変わった秒の数を返す
+function mergeSamples(r, samples) {
+  const maxOff = Math.round(((r.stopAt || Date.now()) - r.start) / 1000);
   const bySec = new Map();
   for (const [t, id, bpm] of samples) {
-    // 同じ接続のまま裏で受け取った新しい心拍：戻った直後の表示・記録にも使う（切れていたら last が 0 なので使わない）
-    const a = athletes.get("ble:" + id);
-    if (a && a.connected && a.last && t > a.last) { a.bpm = bpm; a.last = t; a.lastRR = null; }
     const off = Math.round((t - r.start) / 1000);
-    if (off <= lastOff || off >= nowOff) continue;
+    if (t < r.start || off > maxOff || (r.stopAt && t > r.stopAt)) continue;
     if (!bySec.has(off)) bySec.set(off, {});
     bySec.get(off)["ble:" + id] = bpm;
   }
-  const offs = [...bySec.keys()].sort((x, y) => x - y);
-  for (const off of offs) {
-    const vals = bySec.get(off);
-    r.t.push(off);
-    for (const k of Object.keys(vals)) if (!r.hr[k]) { r.hr[k] = new Array(r.t.length - 1).fill(null); r.people[k] = snapshotPerson(k); }
-    for (const k in r.hr) r.hr[k].push(vals[k] ?? null);
+  const have = new Set(r.t), add = [...bySec.keys()].filter((o) => !have.has(o));
+  if (add.length) {
+    const rows = [...r.t.map((off, i) => [off, i]), ...add.map((off) => [off, -1])].sort((x, y) => x[0] - y[0]);
+    for (const k in r.hr) r.hr[k] = rows.map(([, i]) => (i < 0 ? null : r.hr[k][i] ?? null));
+    r.t = rows.map(([off]) => off);
   }
-  if (offs.length >= 3) { toast(`画面を消していた間の記録（${fmtDur(offs.length)}）を取り込みました`); touch(r); db.put(r).catch(() => {}); }
+  const changed = new Set(add);
+  r.t.forEach((off, i) => {
+    const vals = bySec.get(off);
+    for (const k in vals || {}) {
+      if (!r.hr[k]) { r.hr[k] = new Array(r.t.length).fill(null); r.people[k] = snapshotPerson(k); }
+      if (r.hr[k][i] == null) { r.hr[k][i] = vals[k]; changed.add(off); }
+    }
+  });
+  return changed.size;
 }
 
 // ---- tile UI ----
@@ -1108,15 +1153,18 @@ function markDisconnected(a) {
   a.connected = false;
   a.bpm = 0; a.last = 0; a.lastRR = null; a.contact = null;
 }
-function onSample(a, bpm, contact, rr) {
-  a.bpm = bpm; a.last = Date.now(); a.contact = contact;
+// t：iPhone 側が受け取った時刻。画面に届くのが遅れても、古い心拍を「いま届いた」ことにしない
+function onSample(a, bpm, contact, rr, t) {
+  const at = t ? Math.min(t, Date.now()) : Date.now();
+  if (at < a.last) return;
+  a.bpm = bpm; a.last = at; a.contact = contact;
   if (rr && rr.length) a.lastRR = Math.round(rr[rr.length - 1]);
   updateTile(a);
 }
 
 function updateTile(a) {
   const max = maxHrOf(a);
-  const stale = Date.now() - a.last > 5000;
+  const stale = !!a.hold || Date.now() - a.last > 5000;
   const bpm = stale ? 0 : a.bpm;
   const z = zoneOf(bpm, max);
   if (bpm) a.el.style.setProperty("--beat", (60 / bpm).toFixed(2) + "s");
@@ -1131,7 +1179,7 @@ function updateTile(a) {
   // 状態バッジ
   let cls, msg;
   if (!a.connected) { cls = "bad"; msg = a.connMsg || "未接続"; }
-  else if (!a.last) { cls = "warn"; msg = "信号待ち"; }
+  else if (!a.last || a.hold) { cls = "warn"; msg = "信号待ち"; }
   else if (stale) { cls = "warn"; msg = "信号なし"; }
   else if (a.contact === false) { cls = "warn"; msg = "ズレてる？"; }
   else { cls = "ok"; msg = "測定中"; }
@@ -1144,7 +1192,7 @@ function updateTile(a) {
   if (off) {
     const auto = a.reconnecting || /再接続中|接続中|電源待ち/.test(a.connMsg || "");
     a.stEl.className = "stTxt " + (!a.connected ? (auto ? "wait" : "bad") : "");
-    a.stEl.textContent = !a.connected ? (auto ? `… ${a.connMsg || "再接続中"}` : "✕ 切断") : (a.last ? "⚠ 信号なし" : "⚠ 信号待ち");
+    a.stEl.textContent = !a.connected ? (auto ? `… ${a.connMsg || "再接続中"}` : "✕ 切断") : (a.last && !a.hold ? "⚠ 信号なし" : "⚠ 信号待ち");
     const canManual = a.demoRun ? true : NATIVE ? !!a.device?.native : !!a.device?.gatt;
     a.rcEl.hidden = !canManual;
     const busy = a.reconnecting || Date.now() < (a.manualUntil || 0);
@@ -1562,7 +1610,7 @@ function toast(msg) {
 
 // Restore devices this browser was already allowed to use (Chrome with getDevices support)
 async function restoreKnownDevices() {
-  if (NATIVE) { native({ cmd: "sync" }); return; }
+  if (NATIVE) { native({ cmd: "sync", seq: ++syncSeq }); return; }
   if (!navigator.bluetooth?.getDevices) return;
   try {
     const devices = await navigator.bluetooth.getDevices();
@@ -1765,7 +1813,9 @@ let lastTick = 0;
 function tick() {
   const now = Date.now();
   // アプリが止められていた：「戻ってきた」の知らせより先にここが動いたら、記録する前に今の状態を聞く
-  if (NATIVE && lastTick && now - lastTick > 2500 && document.visibilityState === "visible" && now - lastResume > 2500) nativeResume();
+  if (NATIVE && lastTick && now - lastTick > 2500 && !nativeHidden && now - lastAsk > 2500) nativeResume();
+  // 返事がまだなら聞き直す（3秒、6秒、12秒…、最大30秒おき）。その間も記録は進める
+  else if (NATIVE && !nativeHidden && syncPending() && now - lastAsk >= askWait) { askWait = Math.min(30000, askWait * 2); askNative(); }
   lastTick = now;
   keepAwake();
   if (athletes.size) {
@@ -1774,17 +1824,19 @@ function tick() {
   }
   updateStatusPill();
   for (const a of athletes.values()) {
-    const live = a.connected && now - a.last <= 5000 ? a.bpm : 0;
-    if (!resumeWaiting) a.history.push(live);
+    a.history.push(liveBpm(a, now));
     if (a.history.length > HISTORY_SEC) a.history.shift();
     if (!pocketOn) { updateTile(a); drawSpark(a); }
   }
-  if (recording && !recording.paused) {
+  if (recording && !nativeHidden) {
     const r = recording;
-    r.t.push(Math.round((now - r.start) / 1000));
+    const off = Math.round((now - r.start) / 1000);
+    // 裏の記録で同じ秒の行がもうできていれば、行を増やさずにそこへ入れる
+    const same = r.t.length > 0 && r.t[r.t.length - 1] === off, at = same ? r.t.length - 1 : r.t.length;
+    if (!same) r.t.push(off);
     for (const a of athletes.values()) {
-      if (!r.hr[a.key]) { r.hr[a.key] = new Array(r.t.length - 1).fill(null); r.people[a.key] = snapshotPerson(a.key); }
-      r.hr[a.key].push(a.connected && now - a.last <= 5000 ? a.bpm : null);
+      if (!r.hr[a.key]) { r.hr[a.key] = new Array(at).fill(null); r.people[a.key] = snapshotPerson(a.key); }
+      r.hr[a.key][at] = liveBpm(a, now) || (same ? r.hr[a.key][at] ?? null : null);
     }
     for (const k in r.hr) if (r.hr[k].length < r.t.length) r.hr[k].push(null);  // 外された選手
     r.end = now;
@@ -1793,14 +1845,14 @@ function tick() {
     showRecState(sec);
     if (pocketOn) {
       $("pkTime").textContent = mmss;
-      const live = [...athletes.values()].filter((a) => a.connected && now - a.last <= 5000).length;
+      const live = [...athletes.values()].filter((a) => a.connected && !a.hold && now - a.last <= 5000).length;
       $("pkInfo").textContent = `記録中 ・ 測定中 ${live} / ${athletes.size}人`;
     }
     if (r.t.length % 10 === 0) { touch(r); db.put(r).catch(() => {}); }   // 10秒ごとに保存（途中で落ちても残る）
   } else if (pocketOn && !recording) {
     const d = new Date(now);
     $("pkTime").textContent = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    const live = [...athletes.values()].filter((a) => a.connected && now - a.last <= 5000).length;
+    const live = [...athletes.values()].filter((a) => a.connected && !a.hold && now - a.last <= 5000).length;
     $("pkInfo").textContent = `記録していません ・ 測定中 ${live} / ${athletes.size}人`;
   }
 }
@@ -1834,6 +1886,13 @@ async function toggleRec() {
     const r = recording; recording = null;
     if (NATIVE) native({ cmd: "recStop" });
     showRecState(0);
+    if (samplesPending) {   // 裏の記録がまだ届いていない：最大3秒待って、届いた分を入れてから保存する
+      r.stopAt = Date.now(); finishing = r;
+      if (r.t.length >= 3) { touch(r); db.put(r).catch(() => {}); }
+      await new Promise((done) => { finishDone = done; askNative(); setTimeout(done, 3000); });
+      finishDone = null; if (finishing === r) finishing = null; if (!recording) samplesPending = 0;
+      delete r.stopAt;
+    }
     if (r.t.length < 3) { db.del(r.id).catch(() => {}); toast("記録が短すぎたので保存しませんでした"); return; }
     try { await saveSession(r); toast("記録を保存しました 📖「きろく」で練習メモや写真も残せます"); }
     catch { toast("保存に失敗しました。CSVで保存してください"); }
@@ -2733,7 +2792,7 @@ function updateStatusPill() {
   for (const a of athletes.values()) {
     if (String(a.key).startsWith("demo:")) demo++;
     if (!a.connected) bad++;
-    else if (!a.last) wait++;
+    else if (!a.last || a.hold) wait++;
     else if (now - a.last > 5000 || a.contact === false) warn++;
     else ok++;
   }

@@ -32,8 +32,11 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     /// 画面側が番号の違いで気づき、前の接続の心拍を使わないようにする
     private var links: [UUID: Int] = [:]
 
+    /// 画面が最後に「今の状態を教えて」と聞いた番号。画面側が、離れる前に作られた古い知らせを見分けるのに使う
+    private var syncSeq = 0
+
     private var recording = false
-    private var samples: [[Any]] = []                      // [時刻(ミリ秒), 心拍計ID, 心拍数]
+    private var samples: [[Any]] = []                      // [時刻(ミリ秒), 心拍計ID, 心拍数, 接続番号]
 
     override init() {
         super.init()
@@ -56,7 +59,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private func emitState(_ id: UUID, _ state: String) {
         onState?(id.uuidString, state)
         events?.emit(["type": "state", "id": id.uuidString,
-                      "name": displayName(peripherals[id], id), "state": state, "link": links[id] ?? 0])
+                      "name": displayName(peripherals[id], id), "state": state, "link": links[id] ?? 0, "seq": syncSeq])
     }
 
     private static func stateName(_ s: CBManagerState) -> String {
@@ -73,7 +76,8 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     // MARK: - 画面からの命令
 
     /// 画面を開いた・戻ったときに、今の状態をまとめて送る
-    func sync() {
+    func sync(seq: Int?) {
+        if let seq = seq { syncSeq = seq }
         events?.emit(["type": "bt", "state": Self.stateName(central.state)])
         for id in wanted {
             let connected = peripherals[id]?.state == .connected
@@ -210,10 +214,12 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         }
         guard ch.uuid == Self.hrMeasurement, let m = Self.parse(data) else { return }
         onHeartRate?(id, m.bpm, m.contact)
+        let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        let link = links[p.identifier] ?? 0
         if recording {
-            samples.append([Date().timeIntervalSince1970 * 1000, id, m.bpm])
+            samples.append([now, id, m.bpm, link])
         }
-        events?.emit(["type": "hr", "id": id, "bpm": m.bpm, "link": links[p.identifier] ?? 0,
+        events?.emit(["type": "hr", "id": id, "bpm": m.bpm, "link": link, "seq": syncSeq, "t": now,
                       "contact": m.contact.map { $0 as Any } ?? NSNull(), "rr": m.rr])
     }
 

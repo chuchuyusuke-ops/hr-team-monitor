@@ -92,7 +92,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         guard isTrusted(message.frameInfo) else { return }
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         switch cmd {
-        case "sync": heartRate.sync()
+        case "sync": heartRate.sync(seq: (body["seq"] as? NSNumber)?.intValue)
         case "scan": heartRate.startScan()
         case "stopScan": heartRate.stopScan()
         case "connect": if let id = body["id"] as? String { heartRate.connect(id) }
@@ -101,7 +101,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "recStop": heartRate.stopRecording()
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
-            emit(["type": "samples", "samples": heartRate.samples(since: since)])
+            // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す
+            emit(["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
+                  "samples": heartRate.samples(since: since)])
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
