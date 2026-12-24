@@ -173,12 +173,20 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         fileQueue.async { if let url = Self.fileURL(id) { try? FileManager.default.removeItem(at: url) } }
     }
 
-    /// その記録の心拍。残っていなければ nil
-    func samples(of id: Double) -> [[Any]]? {
-        if let buffer = buffers[id] { return buffer.samples }
+    enum Stored {
+        case rows([[Any]])
+        case none         // 残っていない
+        case unreadable   // ファイルはあるのに今は読めない（消さずに、次に聞かれたときまた読む）
+    }
+
+    /// その記録の心拍
+    func samples(of id: Double) -> Stored {
+        if let buffer = buffers[id] { return .rows(buffer.samples) }
         return fileQueue.sync {
-            guard let url = Self.fileURL(id), let data = try? Data(contentsOf: url) else { return nil }
-            return (try? JSONSerialization.jsonObject(with: data)) as? [[Any]]
+            guard let url = Self.fileURL(id), FileManager.default.fileExists(atPath: url.path) else { return .none }
+            guard let data = try? Data(contentsOf: url),
+                  let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[Any]] else { return .unreadable }
+            return .rows(rows)
         }
     }
 

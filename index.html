@@ -931,6 +931,7 @@ let gap = null;                              // 裏の記録を待っている {
 // 停止したあと、裏の心拍がまだ届いていない記録（番号 → { r, seq, old }）。届いた返事は、同じ記録のものだけで完了にする。
 // 待っている間は r.pullTo（停止した時刻）を付けて保存しておくので、アプリを閉じても次に開いたとき続きから取り込める
 const pulls = new Map();
+const pulled = new Set();   // 取り込みが終わった（消した）記録の番号。その前に読んだ古い控えで、待ちに戻したり上書きしたりしない
 function holdAll() {
   for (const a of athletes.values()) if (a.device?.native) { a.hold = syncSeq + 1; updateTile(a); }
 }
@@ -1011,6 +1012,7 @@ async function finishPull(e, lost) {
 // もう待たない（保存した・消した）：iPhone 側でためている分も片づける
 function dropPull(r) {
   if (!pulls.delete(r.id)) return;
+  pulled.add(r.id);
   notePulls();
   if (gap && gap.since === r.start) gap = null;
   native({ cmd: "recDone", id: r.start });
@@ -1026,7 +1028,7 @@ function recToast(res, late) {
 // 前回、取り込みの途中でアプリが閉じられた記録：続きから取り込む
 const PULL_KEY = "hrTeamMonitor.pulls.v1";
 function notePulls() { try { localStorage.setItem(PULL_KEY, JSON.stringify([...pulls.keys()])); } catch {} }
-function addPull(r) { if (r && Number.isFinite(r.pullTo) && !pulls.has(r.id)) pulls.set(r.id, { r, seq: 0, old: true }); }
+function addPull(r) { if (r && Number.isFinite(r.pullTo) && !pulls.has(r.id) && !pulled.has(r.id)) pulls.set(r.id, { r, seq: 0, old: true }); }
 async function loadPulls() {
   let ids = [];
   try { ids = JSON.parse(localStorage.getItem(PULL_KEY) || "[]"); } catch {}
@@ -1035,9 +1037,14 @@ async function loadPulls() {
 }
 // 保存した記録の一覧。取り込み待ちの記録は、いま手元で直しているものを使う（古い控えでメモや心拍を上書きしない）
 async function allSessions() {
-  const list = await db.all();
-  if (NATIVE) list.forEach(addPull);
-  return list.map((s) => pulls.get(s.id)?.r || s);
+  const out = [];
+  for (let s of await db.all()) {
+    if (NATIVE && s.pullTo && pulled.has(s.id)) s = await db.get(s.id);   // 読んでいる間に取り込みが終わった：読み直す
+    if (!s) continue;
+    if (NATIVE) addPull(s);
+    out.push(pulls.get(s.id)?.r || s);
+  }
+  return out;
 }
 const pullNote = (s) => (s.pullTo ? "取り込み待ち" : s.lost ? "一部の心拍なし" : "");
 // いまの接続で受け取った心拍だけを、現在の値に使う（前の接続のものは、その時刻の記録にだけ残す）

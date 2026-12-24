@@ -112,11 +112,16 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "recDone": if let id = (body["id"] as? NSNumber)?.doubleValue { heartRate.recordingDone(id: id) }
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
-            let rows = heartRate.samples(of: since)
+            let known: Bool, rows: [[Any]]
+            switch heartRate.samples(of: since) {
+            case .rows(let r): known = true; rows = r
+            case .none: known = false; rows = []
+            case .unreadable: return   // 返事をしない（画面側は「取り込み待ち」のまま、また聞いてくる）
+            }
             // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す。
             // known：その記録の心拍がこちらに残っているか
             emit(["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
-                  "known": rows != nil, "samples": rows ?? []])
+                  "known": known, "samples": rows])
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
