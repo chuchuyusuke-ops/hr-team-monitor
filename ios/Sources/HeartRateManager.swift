@@ -35,8 +35,15 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     /// 画面が最後に「今の状態を教えて」と聞いた番号。画面側が、離れる前に作られた古い知らせを見分けるのに使う
     private var syncSeq = 0
 
-    private var recording = false
-    private var samples: [[Any]] = []                      // [時刻(ミリ秒), 心拍計ID, 心拍数, 接続番号]
+    /// 記録ごとの心拍。番号は記録の開始時刻（ミリ秒）。停止しても、画面側が「保存した」と言うまで消さない
+    private struct Buffer {
+        var end: Double?          // 停止した時刻（記録中は nil）
+        var samples: [[Any]] = [] // [時刻(ミリ秒), 心拍計ID, 心拍数, 接続番号]
+    }
+    private var buffers: [Double: Buffer] = [:]
+    private var current: Double?
+    /// 停止したのに画面側が受け取り終えていない分は、アプリが閉じられても残るようにファイルにも置く
+    private let fileQueue = DispatchQueue(label: "hr.recordings")
 
     override init() {
         super.init()
@@ -137,10 +144,49 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         events?.emit(["type": "state", "id": idString, "state": "forgotten"])
     }
 
-    func startRecording() { recording = true; samples.removeAll() }
-    func stopRecording() { recording = false }
-    func samples(since ms: Double) -> [[Any]] {
-        samples.filter { ($0.first as? Double ?? 0) >= ms }
+    /// 記録を始める。前の記録のうち、停止して受け取りを待っているものは残す
+    func startRecording(id: Double) {
+        if let old = current { buffers[old] = nil }   // 停止されないまま残っていた分（画面が読み直されたときなど）
+        current = id
+        buffers[id] = Buffer()
+    }
+
+    /// 記録を止める。keep：画面側がまだ全部を受け取っていない（recordingDone まで残す）
+    func stopRecording(id: Double, end: Double, keep: Bool) {
+        if current == id { current = nil }
+        guard keep, var buffer = buffers[id] else { buffers[id] = nil; return }
+        buffer.end = end
+        buffer.samples.removeAll { ($0.first as? Double ?? 0) > end }
+        buffers[id] = buffer
+        let rows = buffer.samples
+        fileQueue.async {
+            guard let url = Self.fileURL(id), let data = try? JSONSerialization.data(withJSONObject: rows) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// 画面側が保存し終えた（または記録を消した）
+    func recordingDone(id: Double) {
+        guard current != id else { return }
+        buffers[id] = nil
+        fileQueue.async { if let url = Self.fileURL(id) { try? FileManager.default.removeItem(at: url) } }
+    }
+
+    /// その記録の心拍。残っていなければ nil
+    func samples(of id: Double) -> [[Any]]? {
+        if let buffer = buffers[id] { return buffer.samples }
+        return fileQueue.sync {
+            guard let url = Self.fileURL(id), let data = try? Data(contentsOf: url) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [[Any]]
+        }
+    }
+
+    private static func fileURL(_ id: Double) -> URL? {
+        guard id > 0, id < 1e15 else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("recordings", isDirectory: true)
+            .appendingPathComponent("\(Int64(id)).json")
     }
 
     // MARK: - CBCentralManagerDelegate
@@ -216,8 +262,8 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         onHeartRate?(id, m.bpm, m.contact)
         let now = (Date().timeIntervalSince1970 * 1000).rounded(.down)
         let link = links[p.identifier] ?? 0
-        if recording {
-            samples.append([now, id, m.bpm, link])
+        if let current = current {
+            buffers[current]?.samples.append([now, id, m.bpm, link])
         }
         events?.emit(["type": "hr", "id": id, "bpm": m.bpm, "link": link, "seq": syncSeq, "t": now,
                       "contact": m.contact.map { $0 as Any } ?? NSNull(), "rr": m.rr])

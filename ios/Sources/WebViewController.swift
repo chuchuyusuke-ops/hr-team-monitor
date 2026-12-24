@@ -38,6 +38,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     private let cloud = CloudStore()   // iCloud で記録を同期（設定でオンにしたときだけ動く）
     private let pip = PipController()  // 小窓（設定でオンにしたときだけ動く）
     private let store = ProStore()     // 有料機能（買い切り）
+    private var awayAt: Double = 0     // 最後に裏へ回った時刻（ミリ秒）
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
 
@@ -72,10 +73,16 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     override func viewDidLoad() {
         super.viewDidLoad()
         webView.load(URLRequest(url: URL(string: "hrapp://localhost/index.html")!))
+        // 画面側に「離れた」の知らせが届かないことがあるので、裏へ回った時刻をこちらでも覚えて、戻ったときに渡す
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.awayAt = (Date().timeIntervalSince1970 * 1000).rounded(.down)
+        }
         // アプリに戻ってきたら、画面側に「裏でためた記録を取りに来て」と知らせる
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.webView.evaluateJavaScript("window.__appResumed && window.__appResumed()", completionHandler: nil)
+            guard let self = self else { return }
+            self.webView.evaluateJavaScript("window.__appResumed && window.__appResumed(\(Int64(self.awayAt)))", completionHandler: nil)
         }
     }
 
@@ -97,13 +104,19 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "stopScan": heartRate.stopScan()
         case "connect": if let id = body["id"] as? String { heartRate.connect(id) }
         case "forget": if let id = body["id"] as? String { heartRate.forget(id) }
-        case "recStart": heartRate.startRecording()
-        case "recStop": heartRate.stopRecording()
+        case "recStart": if let id = (body["id"] as? NSNumber)?.doubleValue { heartRate.startRecording(id: id) }
+        case "recStop":
+            if let id = (body["id"] as? NSNumber)?.doubleValue, let end = (body["end"] as? NSNumber)?.doubleValue {
+                heartRate.stopRecording(id: id, end: end, keep: body["keep"] as? Bool ?? true)
+            }
+        case "recDone": if let id = (body["id"] as? NSNumber)?.doubleValue { heartRate.recordingDone(id: id) }
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
-            // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す
+            let rows = heartRate.samples(of: since)
+            // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す。
+            // known：その記録の心拍がこちらに残っているか
             emit(["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
-                  "samples": heartRate.samples(since: since)])
+                  "known": rows != nil, "samples": rows ?? []])
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
