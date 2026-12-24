@@ -15,6 +15,41 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
     struct TimerState {
         let mode: String; let acc: Double; let startAt: Double; let running: Bool
         let total: Double; let work: Double; let rest: Double; let swap: Double; let sets: Int; let people: Int
+        let prog: Program?
+    }
+    /// プログラムタイマーの設定（時間はミリ秒）
+    struct Program {
+        let people: Int; let reps: Int; let ex: Int; let sets: Int
+        let work: Double; let swap: Double; let restEx: Double; let restSet: Double; let names: [String]
+
+        init?(_ d: [String: Any]?) {
+            guard let d = d else { return nil }
+            let n = { (k: String) in (d[k] as? NSNumber)?.doubleValue ?? 0 }
+            let count = { (k: String, hi: Double) in Int(min(hi, max(1, n(k)))) }
+            people = count("people", 8); reps = count("reps", 99); ex = count("ex", 20); sets = count("sets", 99)
+            work = n("work"); swap = max(0, n("swap")); restEx = max(0, n("restEx")); restSet = max(0, n("restSet"))
+            names = ((d["names"] as? [Any]) ?? []).map { String((($0 as? String) ?? "").prefix(30)) }
+            if work <= 0 { return nil }
+        }
+        enum Phase { case work, swap, exercise, set }
+        /// 画面（index.html の progAt）と同じ計算。終わっていれば nil
+        func progress(_ elapsed: Double) -> (phase: Phase, set: Int, ex: Int, turn: Int, rem: Double)? {
+            let turns = people * reps
+            let exLen = Double(turns) * work + Double(turns - 1) * swap
+            let setLen = Double(ex) * exLen + Double(ex - 1) * restEx
+            let e = max(0, elapsed)
+            if e >= Double(sets) * setLen + Double(sets - 1) * restSet { return nil }
+            let s = Int(e / (setLen + restSet)), a = e - Double(s) * (setLen + restSet)
+            if a >= setLen { return (.set, s, ex - 1, turns - 1, setLen + restSet - a) }
+            let x = min(ex - 1, Int(a / (exLen + restEx))), b = a - Double(x) * (exLen + restEx)
+            if b >= exLen { return (.exercise, s, x, turns - 1, exLen + restEx - b) }
+            let k = Int(b / (work + swap)), c = b - Double(k) * (work + swap)
+            return c >= work ? (.swap, s, x, k, work + swap - c) : (.work, s, x, k, work - c)
+        }
+        func title(_ i: Int) -> String {
+            let name = i < names.count ? names[i] : ""
+            return "第\(i + 1)種目" + (name.isEmpty ? "" : "　" + name)
+        }
     }
     /// 心拍計ごとの最新の状態
     private struct Live { var bpm = 0; var at: Date?; var contact: Bool?; var state = "connecting" }
@@ -85,7 +120,8 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
             let n = { (k: String) in (t[k] as? NSNumber)?.doubleValue ?? 0 }
             timer = TimerState(mode: mode, acc: n("acc"), startAt: n("startAt"), running: (t["running"] as? Bool) ?? false,
                                total: n("total"), work: n("work"), rest: n("rest"), swap: n("swap"),
-                               sets: max(1, Int(n("sets"))), people: max(1, Int(n("people"))))
+                               sets: max(1, Int(n("sets"))), people: max(1, Int(n("people"))),
+                               prog: Program(t["prog"] as? [String: Any]))
         } else {
             timer = nil
         }
@@ -260,19 +296,31 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
     }
 
     /// 画面のタイマー（timerView）と同じ計算。時刻から出すので裏にいてもずれない
-    private func timerText() -> (label: String, time: String, bg: UIColor)? {
+    private func timerText() -> (label: String, sub: String, time: String, bg: UIColor)? {
         guard let t = timer else { return nil }
         let e = t.acc + (t.running ? Date().timeIntervalSince1970 * 1000 - t.startAt : 0)
         let work = Self.color(0xffa766), rest = Self.color(0x74bdf5), plain = Self.color(0xf6dbe3)
-        let done = ("🏁 おわり", "00:00", Self.color(0xddd5f0))
+        let done = ("🏁 おわり", "", "00:00", Self.color(0xddd5f0))
         let paused = t.running ? "" : "（とめています）"
         switch t.mode {
         case "sw":
-            return ("⏱ けいか" + paused, Self.fmt(Int(e / 1000)), plain)
+            return ("⏱ けいか" + paused, "", Self.fmt(Int(e / 1000)), plain)
         case "cd":
             let left = Int(ceil((t.total - e) / 1000))
-            return left <= 0 ? done : ("⏳ のこり" + paused, Self.fmt(left), plain)
+            return left <= 0 ? done : ("⏳ のこり" + paused, "", Self.fmt(left), plain)
         default:
+            if let g = t.prog {
+                guard let q = g.progress(e) else { return done }
+                let next = q.turn + 1, many = g.people > 1
+                let label: String
+                switch q.phase {
+                case .set: label = "💤 セット間の休憩"
+                case .exercise: label = "💤 種目間の休憩"
+                case .swap: label = many ? "🔄 交代 → \(next % g.people + 1)人目" : "💤 休憩 → \(next / g.people + 1)回目"
+                case .work: label = "🔥 " + (many ? "\(q.turn % g.people + 1)人目" : "練習") + " \(q.turn / g.people + 1)/\(g.reps)回"
+                }
+                return (label + paused, "\(q.set + 1)/\(g.sets)セット " + g.title(q.ex), Self.fmt(Int(ceil(q.rem / 1000))), q.phase == .work ? work : rest)
+            }
             guard t.work > 0 else { return nil }
             if t.people > 1 {
                 // 画面（index.html の timerView）と同じ計算：1人 work 秒＋交代 swap 秒（0なら交代なし）
@@ -282,16 +330,16 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
                 let idx = Int(e / cyc), within = e - Double(idx) * cyc, round = idx / t.people, person = idx % t.people
                 if within >= t.work {
                     let left = Int(ceil((cyc - within) / 1000))
-                    return ("🔄 交代 → \((person + 1) % t.people + 1)人め" + paused, Self.fmt(left), rest)
+                    return ("🔄 交代 → \((person + 1) % t.people + 1)人め" + paused, "", Self.fmt(left), rest)
                 }
                 let left = Int(ceil((t.work - within) / 1000))
-                return ("🔥 \(person + 1)人め・\(round + 1)/\(t.sets)周" + paused, Self.fmt(left), work)
+                return ("🔥 \(person + 1)人め・\(round + 1)/\(t.sets)周" + paused, "", Self.fmt(left), work)
             }
             let cycle = t.work + t.rest, total = Double(t.sets) * t.work + Double(t.sets - 1) * t.rest
             if e >= total { return done }
             let set = Int(e / cycle), within = e - Double(set) * cycle, working = within < t.work
             let left = Int(ceil(((working ? t.work : cycle) - within) / 1000))
-            return ((working ? "🔥 練習 " : "💤 休憩 ") + "\(set + 1)/\(t.sets)" + paused, Self.fmt(left), working ? work : rest)
+            return ((working ? "🔥 練習 " : "💤 休憩 ") + "\(set + 1)/\(t.sets)" + paused, "", Self.fmt(left), working ? work : rest)
         }
     }
 
@@ -356,7 +404,13 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
             t.bg.setFill(); UIBezierPath(roundedRect: bar, cornerRadius: 18).fill()
             let inner = bar.insetBy(dx: 16, dy: 6)
             let split = inner.divided(atDistance: inner.width * 0.5, from: .minXEdge)
-            text(t.label, size: 30, weight: .heavy, Self.textColor, in: split.slice.insetBy(dx: 0, dy: 4))
+            if t.sub.isEmpty {
+                text(t.label, size: 30, weight: .heavy, Self.textColor, in: split.slice.insetBy(dx: 0, dy: 4))
+            } else {   // プログラム：上に人・回数、下にセット・種目（長い名前は「…」で切り、時間は隠さない）
+                let rows = split.slice.insetBy(dx: 0, dy: 2).divided(atDistance: 46, from: .minYEdge)
+                text(t.label, size: 32, weight: .heavy, Self.textColor, in: rows.slice)
+                text(t.sub, size: 22, weight: .bold, Self.textColor, in: rows.remainder, minSize: 17)
+            }
             text(t.time, size: 76, weight: .heavy, mono: true, Self.textColor, in: split.remainder, align: .right)
             area = CGRect(x: area.minX, y: bar.maxY + 10, width: area.width, height: area.maxY - bar.maxY - 10)
         }
