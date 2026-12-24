@@ -132,7 +132,11 @@ Chromium で時計を固定し、Swift 側（記録ごとの心拍・接続番�
 - 小さい画面での表示の確認：問題なし。
 
 ## 7. iOS 確認ビルド（upload=no）
-**実行待ち**（`b7b79c0`、`macos-26-intel`）：[GitHub Actions #54](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51549684104)。結果が出たらここを書きかえます。
+**成功**：[GitHub Actions #58](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51562015935)
+- ビルドしたコミット：`d772b2d`（アプリのコードは `b7b79c0` と同じ。違いは `docs/` だけ）
+- 環境：`macos-26-intel`、Xcode 26.6
+- `ARCHIVE SUCCEEDED`、`EXPORT SUCCEEDED`、`UPLOAD: no`（TestFlight には送っていません）
+- それまでの実行：#53（`c91881c`）は #54 を出したため取り消し。[#54](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/51549684104)〜#57 は GitHub が Mac を割り当てられず、ビルドが始まる前に失敗（コードのエラーではありません）
 
 ## 8. 実機で未確認
 - 【1】実際の iPhone で、停止後の返事が3秒を超えて遅れるか。ファイルに残した心拍を、アプリを閉じて開き直したあとに取り込めるか（Swift の部分はビルドのみ確認。ブラウザのテストは模擬です）
