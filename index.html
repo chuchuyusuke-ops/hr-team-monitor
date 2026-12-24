@@ -851,7 +851,7 @@ window.__nativeHR = (ev) => {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
       if (ev.link < t.link) break;   // 前の接続の知らせが遅れて届いただけ
-      checkLink(t, ev.link); releaseHold(t, ev.seq);
+      checkLink(t, ev.link, ev.ends); releaseHold(t, ev.seq);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
       if (ev.state === "connected") { t.connected = true; useNewest(t); fillHeld(t); } else markDisconnected(t);
       t.connMsg = { connecting: "接続中", reconnecting: "再接続中", connected: "接続" }[ev.state] || "再接続中";
@@ -878,10 +878,26 @@ window.__nativeHR = (ev) => {
 };
 // iPhone 側の Bluetooth の状態（最後に知らせてきたもの）。使えないときは、探す画面に理由と直し方を出す
 // 接続番号（iPhone 側が切断のたびに増やす）が変わっていたら、画面を離れている間に一度切れている → 前の心拍は使わない
-function checkLink(a, link) {
+// ends：iPhone 側が覚えている、それぞれの接続が切れた時刻 [[接続番号, 時刻], …]
+function checkLink(a, link, ends) {
   if (link === undefined) return;
+  if (Array.isArray(ends)) a.ends = ends;
   if (a.link !== undefined && a.link !== link) markDisconnected(a);
   a.link = link;
+  dropStale(a);
+}
+// 切れたことが分かる前に毎秒の処理が動き、切れる前の心拍をもう一度記録していた行：空欄に戻す（その秒の実測があれば、あとから入る）。
+// 接続が続いていた場合・切れる前に記録した行・切れたあとに受けた心拍は、そのまま残す
+let awaySince = 0;   // iPhone 側が最後に裏へ回った時刻（切れた時刻が分からないときに使う）
+function dropStale(a) {
+  a.recent = (a.recent || []).filter((h) => {
+    if (h.link === a.link) return true;
+    const end = (a.ends || []).find((x) => x[0] === h.link)?.[1] ?? awaySince;
+    if (!(h.at > end && h.t <= end)) return true;
+    const i = h.r === recording || pulls.get(h.r.id)?.r === h.r ? h.r.t.lastIndexOf(h.off) : -1;
+    if (i >= 0 && h.r.hr[a.key]?.[i] === h.v) h.r.hr[a.key][i] = null;
+    return false;
+  });
 }
 let btState = "";
 const BT_HELP = {
@@ -928,8 +944,9 @@ let nativeHidden = false, resumedAt = Infinity;   // resumedAt：最後に画面
 let lastResume = 0, resumeFrom = "";         // 最後に「戻った」と扱った時刻と、知らせの種類（page：画面、app：iPhone 側、gap：毎秒の処理の間があいた）
 let syncSeq = 0, lastAsk = 0, askWait = 0;   // 何回目に聞いたか・最後に聞いた時刻・次に聞き直すまでの時間
 let gap = null;                              // 裏の記録を待っている { seq：聞いた番号, since：どの記録か }
-// 停止したあと、裏の心拍がまだ届いていない記録（番号 → { r, seq, old }）。届いた返事は、同じ記録のものだけで完了にする。
-// 待っている間は r.pullTo（停止した時刻）を付けて保存しておくので、アプリを閉じても次に開いたとき続きから取り込める
+// 停止して、まだ確定していない記録（番号 → { r, to：停止した時刻, seq, old, whole：停止までの分が手元にある, tail：最後の毎秒の処理の時刻, remote }）。届いた返事は、同じ記録のものだけで完了にする。
+// 待っている間は r.pullTo（停止した時刻）を付けて保存しておくので、アプリを閉じても次に開いたとき続きから取り込める。
+// iPhone 側の控えは、保存か削除が成功するまで消さない
 const pulls = new Map();
 const pulled = new Set();   // 取り込みが終わった（消した）記録の番号。その前に読んだ古い控えで、待ちに戻したり上書きしたりしない
 function holdAll() {
@@ -968,7 +985,11 @@ function nativeResume(from, away) {
   askWait = 3000; askNative();
   cloudStart();   // ほかの端末で増えた記録を取りに行く
 }
-window.__appResumed = (away) => nativeResume("app", Number(away) || 0);
+window.__appResumed = (away) => {
+  away = Number(away) || 0;
+  if (away > 0) { awaySince = away; for (const a of athletes.values()) dropStale(a); }
+  nativeResume("app", away);
+};
 // 毎秒の処理が1回以上とんだのに「戻った」の知らせがまだない：止められていたかもしれない
 const tickGap = (now) => NATIVE && !nativeHidden && lastTick > 0 && now - lastTick > 1500 && lastResume <= lastTick;
 
@@ -985,29 +1006,60 @@ function backfill(ev) {
   for (const a of athletes.values()) { if (a.newest) { useNewest(a); updateTile(a); } fillHeld(a); }
   const r = recording && mine(recording) ? recording : e && e.r;
   if (!r) return;
-  const n = mergeSamples(r, samples);
+  // 停止までの分が手元にある記録は、最後の毎秒の処理より後（停止する直前）の心拍だけを足す
+  const n = mergeSamples(r, r !== recording && e.tail > 0 ? samples.filter((x) => x[0] > e.tail) : samples);
   if (n >= 3) toast(`画面を消していた間の記録（${fmtDur(n)}）を取り込みました`);
   if (r === recording) { if (n) { touch(r); db.put(r).catch(() => {}); } return; }
   if (ev.seq === undefined || (e.seq && ev.seq >= e.seq)) finishPull(e, ev.known === false);
 }
 // 終了時刻：止めた時刻。心拍の行は秒に丸めてあるので、最後の行より前にはしない（バックアップから戻すときの確認と同じ）
 const endOf = (r, t) => Math.max(t, r.start + (r.t.length ? r.t[r.t.length - 1] : 0) * 1000);
-// 停止した記録の、裏の心拍がそろった（lost：iPhone 側に残っていなかった）→ 確定して保存する
+// 短すぎる記録か：止めた時刻で決める（心拍が少ししか届かなかっただけの長い練習は残す。3秒ぶんの行があれば、これまでどおり残す）。メモや写真があれば残す
+const tooShort = (r, stop) => stop - r.start < 3000 && r.t.length < 3 && !r.memo && !(r.photos && r.photos.length);
+// 同じ記録への保存・削除・iCloud の取り込みは、1つずつ順番に行う（途中に別の処理が割りこんで、消した記録が戻るのを防ぐ）
+const lines = new Map();
+function serial(id, fn) {
+  const p = (lines.get(id) || Promise.resolve()).then(fn), q = p.catch(() => {});
+  lines.set(id, q); q.then(() => { if (lines.get(id) === q) lines.delete(id); });
+  return p;
+}
+// 停止した記録の心拍がそろった（lost：iPhone 側に残っていなかった）→ 確定して保存する
 async function finishPull(e, lost) {
-  const r = e.r, stop = r.pullTo;
+  const r = e.r;
   if (e.busy || pulls.get(r.id) !== e) return;
   e.busy = true;
-  delete r.pullTo;
-  if (lost) r.lost = true;   // 分かるように印を残す。持っている分は消さない
-  const short = (lost ? r.end - r.start < 3000 : r.t.length < 3) && !r.memo && !(r.photos && r.photos.length);
-  try { if (short) await db.del(r.id); else await saveSession(r); }
-  catch { r.pullTo = stop; delete r.lost; e.busy = false; if (e.done) e.done("error"); return; }   // iPhone 側の分も残し、あとでやり直す
-  dropPull(r);
-  const res = short ? "short" : lost ? "lost" : "saved";
-  if (e.done) e.done(res); else recToast(res, r);
-  if (curView !== "review") return;
+  const res = await serial(r.id, async () => {
+    if (pulls.get(r.id) !== e) return "gone";   // 順番を待つ間に消された
+    if (e.remote && e.remote.updatedAt > verOf(r)) adopt(r, e.remote);
+    const had = r.lost;
+    delete r.pullTo;
+    if (lost && !e.whole) r.lost = true;   // 分かるように印を残す。持っている分は消さない
+    const short = tooShort(r, e.to) || (lost && e.blank && !r.t.length);
+    // 更新時刻は1だけ進める：ほかの端末のメモや削除のほうが新しければ、そちらを生かす（取り込みは人の編集ではない）
+    try { if (short) await db.del(r.id); else { r.updatedAt = verOf(r) + 1; await db.put(r); } }
+    catch { r.pullTo = e.to; if (!had) delete r.lost; return "error"; }   // iPhone 側の分も残し、あとでやり直す
+    if (!short) cloudPush(r);
+    dropPull(r);
+    return short ? "short" : r.lost ? "lost" : "saved";
+  });
+  e.busy = false;
+  if (e.done) e.done(res); else if (res !== "gone" && res !== "error") recToast(res, r);
+  if (res === "gone" || res === "error" || curView !== "review") return;
   if (reviewMode === "list") openHistory();
-  else if (openSid === r.id && !(document.activeElement && document.activeElement.id === "memoText")) { if (short) openHistory(); else openSession(r); }
+  else if (openSid === r.id && !(document.activeElement && document.activeElement.id === "memoText")) { if (res === "short") openHistory(); else openSession(r); }
+}
+// 記録を消す。消せたときだけ、iPhone 側の控えを片づけて iCloud にも伝える。消せなければ、取り込み待ちも控えもそのまま残す
+function removeSession(id, known, tellCloud) {
+  return serial(id, async () => {
+    const e = pulls.get(id);
+    if (known && !known(e ? e.r : await db.get(id))) return false;
+    if (e) { e.gone = true; notePulls(); }
+    try { await db.del(id); }
+    catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
+    if (e) { e.r.gone = true; dropPull(e.r); }
+    if (tellCloud) cloudForget(id);
+    return true;
+  });
 }
 // もう待たない（保存した・消した）：iPhone 側でためている分も片づける
 function dropPull(r) {
@@ -1019,20 +1071,39 @@ function dropPull(r) {
 }
 function recToast(res, late) {
   toast(res === "short" ? "記録が短すぎたので保存しませんでした"
-    : res === "error" ? "保存に失敗しました。CSVで保存してください"
+    : res === "error" ? (NATIVE ? "まだ保存できていません。空き容量を確かめてください。アプリを開いたままにすると、自動でやり直します" : "保存に失敗しました。CSVで保存してください")
     : res === "wait" ? "画面を消していた間の心拍を取り込んでいます。「きろく」では「取り込み待ち」と表示し、届いたら保存します"
     : res === "lost" ? "記録を保存しました。画面を消していた間の心拍は、一部を取り込めませんでした"
     : late ? `${fmtDate(late.start)} の記録の取り込みが終わりました`
     : "記録を保存しました 📖「きろく」で練習メモや写真も残せます");
 }
 // 前回、取り込みの途中でアプリが閉じられた記録：続きから取り込む
+// （停止した時刻も書いておき、記録の保存に失敗したまま閉じられても、iPhone 側の控えから戻せるようにする）
 const PULL_KEY = "hrTeamMonitor.pulls.v1";
-function notePulls() { try { localStorage.setItem(PULL_KEY, JSON.stringify([...pulls.keys()])); } catch {} }
-function addPull(r) { if (r && Number.isFinite(r.pullTo) && !pulls.has(r.id) && !pulled.has(r.id)) pulls.set(r.id, { r, seq: 0, old: true }); }
+const unread = new Map();   // まだ読み直していない控え。読めるまで消さない
+if (NATIVE) try {
+  const list = JSON.parse(localStorage.getItem(PULL_KEY) || "[]");
+  for (const x of Array.isArray(list) ? list : []) { const n = x && typeof x === "object" ? x : { id: x }; if (Number.isSafeInteger(n.id)) unread.set(n.id, n); }
+} catch {}
+function notePulls() {
+  const list = [...unread.values()];
+  for (const e of pulls.values()) if (!e.gone) list.push({ id: e.r.id, start: e.r.start, to: e.to, whole: !!e.whole, tail: e.tail || 0 });
+  try { localStorage.setItem(PULL_KEY, JSON.stringify(list)); } catch {}
+}
+function addPull(r, more) { if (r && Number.isFinite(r.pullTo) && !pulls.has(r.id) && !pulled.has(r.id)) pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, ...more }); }
 async function loadPulls() {
-  let ids = [];
-  try { ids = JSON.parse(localStorage.getItem(PULL_KEY) || "[]"); } catch {}
-  for (const id of Array.isArray(ids) ? ids : []) if (Number.isSafeInteger(id)) addPull(await db.get(id));
+  for (const [id, n] of [...unread]) {
+    let s;
+    try { s = await db.get(id); } catch { setTimeout(loadPulls, 5000); continue; }   // 今は読めない：控えは残して、あとでもう一度
+    unread.delete(id);
+    const to = Number(n.to), start = Number(n.start);
+    if (to > 0 && start > 0 && !(s && s.pullTo)) {
+      if (s && s.end >= to) { pulled.add(id); native({ cmd: "recDone", id: start }); continue; }   // もう確定して保存してある
+      // 停止したときの保存に失敗していた：途中まで（なければ空）の記録に、iPhone 側の控えを入れ直す
+      addPull({ ...(s || { id, start, t: [], hr: {}, people: {} }), end: to, pullTo: to }, { blank: !s });
+    } else addPull(s, { whole: n.whole === true, tail: Number(n.tail) || 0 });
+  }
+  notePulls();
   if (pulls.size) { askWait = 3000; askNative(); }
 }
 // 保存した記録の一覧。取り込み待ちの記録は、いま手元で直しているものを使う（古い控えでメモや心拍を上書きしない）
@@ -1044,6 +1115,8 @@ async function allSessions() {
     if (NATIVE) addPull(s);
     out.push(pulls.get(s.id)?.r || s);
   }
+  const have = new Set(out.map((s) => s.id));
+  for (const e of pulls.values()) if (!have.has(e.r.id) && !e.gone) out.push(e.r);   // まだ保存できていない記録も見せる
   return out;
 }
 const pullNote = (s) => (s.pullTo ? "取り込み待ち" : s.lost ? "一部の心拍なし" : "");
@@ -1756,14 +1829,16 @@ const db = (() => {
   const open = () => p || (p = new Promise((res, rej) => {
     const r = indexedDB.open("hrTeamMonitor", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("sessions", { keyPath: "id" });
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { r.result.onclose = () => { p = null; }; res(r.result); }; r.onerror = () => { p = null; rej(r.error); };
   }));
   const tx = async (mode, fn) => {
     const d = await open();
     return new Promise((res, rej) => {
-      const t = d.transaction("sessions", mode), st = t.objectStore("sessions");
+      let t;
+      try { t = d.transaction("sessions", mode); } catch (e) { p = null; throw e; }   // 次は開き直す
+      const st = t.objectStore("sessions");
       const out = fn(st);
-      t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error);
+      t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error("abort"));
     });
   };
   return {
@@ -1783,7 +1858,31 @@ const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, wa
 const verOf = (s) => Number.isSafeInteger(s.updatedAt) ? s.updatedAt : Number.isSafeInteger(s.end) ? s.end : s.id;
 function touch(s) { s.updatedAt = Math.max(Date.now(), (Number.isSafeInteger(s.updatedAt) ? s.updatedAt : 0) + 1); }
 // 記録を保存して、同期がオンなら iCloud にも送る
-async function saveSession(s) { touch(s); await db.put(s); cloudPush(s); }
+function saveSession(s) { return serial(s.id, async () => { if (s.gone) return; touch(s); await db.put(s); cloudPush(s); }); }
+// 同じ記録の、もう一方の控えにだけある心拍を足す（すでに値がある所は変えない）。足したら true
+function addRows(r, x) {
+  if (r.memoOnly || x.memoOnly || r.start !== x.start || !Array.isArray(x.t) || !Array.isArray(r.t)) return false;
+  let changed = false;
+  const have = new Set(r.t), add = [...new Set(x.t)].filter((o) => !have.has(o));
+  if (add.length) {
+    const rows = [...r.t.map((off, i) => [off, i]), ...add.map((off) => [off, -1])].sort((a, b) => a[0] - b[0]);
+    for (const k in r.hr) r.hr[k] = rows.map(([, i]) => (i < 0 ? null : r.hr[k][i] ?? null));
+    r.t = rows.map(([off]) => off); changed = true;
+  }
+  const at = new Map(r.t.map((off, i) => [off, i]));
+  for (const k in x.hr) {
+    if (!r.hr[k]) { r.hr[k] = new Array(r.t.length).fill(null); r.people[k] = x.people[k]; changed = true; }
+    x.t.forEach((off, j) => { const i = at.get(off), v = x.hr[k][j]; if (v != null && r.hr[k][i] == null) { r.hr[k][i] = v; changed = true; } });
+  }
+  const end = Math.max(r.end, x.end);
+  if (end > r.end) { r.end = end; changed = true; }
+  return changed;
+}
+// 取り込み待ちの記録に、ほかの端末で直した新しいメモ・写真を入れる（心拍は両方を合わせる）
+function adopt(r, s) {
+  r.memo = s.memo || ""; r.photos = s.photos || []; r.updatedAt = s.updatedAt;
+  const end = r.end; addRows(r, s); r.end = endOf(r, end);
+}
 function cloudPush(s) {
   if (!cloud.on || cloud.state !== "ready" || !s || s.pullTo || (recording && recording.id === s.id)) return;
   native({ cmd: "cloudPut", id: String(s.id), t: String(verOf(s)), json: JSON.stringify(s) });
@@ -1833,6 +1932,7 @@ async function cloudMerge(items) {
       if (!b || t > b.t || (t === b.t && del)) best.set(id, { t, del, name: it.name });
     }
     const local = new Map((await db.all()).map((s) => [s.id, s]));
+    for (const e of pulls.values()) local.set(e.r.id, e.r);   // 取り込み待ちの記録は、手元で直しているもの
     // この端末で消した記録：iCloud に「消した印」を置く（消したあとで別の端末が直したものは残す）
     const dels = readCloudDels();
     for (const key of Object.keys(dels)) {
@@ -1851,7 +1951,9 @@ async function cloudMerge(items) {
       const s = local.get(id), v = s ? verOf(s) : -1;
       if (b.del) {
         if (s && v <= b.t) {
-          await db.del(id).catch(() => {}); changed = true;
+          // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す
+          if (!(await removeSession(id, (x) => x && verOf(x) <= b.t).catch(() => false))) continue;
+          changed = true;
           if (openId === id) { reviewMode = "list"; if (curView === "review") openHistory(); }
         } else if (s) cloudPush(s);
       } else if (v < b.t) {
@@ -1878,18 +1980,30 @@ async function cloudReceive(name, json) {
   try { s = sanitizeSession(JSON.parse(json), []); } catch { cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない
   if (s.id !== Number(m[1])) { cloud.bad.add(name); return; }
   s.updatedAt = Number(m[2]);
-  if (recording && recording.id === s.id) return;
-  const cur = await db.get(s.id).catch(() => null);
-  if (cur && verOf(cur) >= s.updatedAt) return;
-  if (readCloudDels()[s.id]) return;
-  // 開いている記録のメモを書いている途中なら、書き終わってから（次の確認で）入れる
-  const editing = reviewMode === "session" && openSid === s.id && document.activeElement && document.activeElement.id === "memoText";
-  if (editing) return;
-  await db.put(s);
-  if (reviewMode === "session" && openSid === s.id) {
-    if (curView === "review") openSession(s);
-    else reviewMode = "list";   // 別のタブを見ているときは、次に「きろく」を開いたときに読み直す
-  } else if (reviewMode === "list" && curView === "review") openHistory();
+  await serial(s.id, async () => {
+    if (recording && recording.id === s.id) return;
+    const e = pulls.get(s.id);
+    let cur;
+    try { cur = e ? e.r : await db.get(s.id); } catch { return; }   // 今は読めない：次の確認で入れる
+    if (cur && verOf(cur) >= s.updatedAt) return;
+    if (readCloudDels()[s.id]) return;
+    // 開いている記録のメモを書いている途中なら、書き終わってから（次の確認で）入れる
+    const editing = reviewMode === "session" && openSid === s.id && document.activeElement && document.activeElement.id === "memoText";
+    if (editing) { if (e) e.remote = s; return; }
+    if (e) { adopt(e.r, s); s = e.r; await db.put(s); }   // 取り込み待ちは続ける
+    else {
+      // この端末にだけある心拍は残す。足したら1つ新しい版にして、ほかの端末にも送る
+      let more = !!cur && addRows(s, cur);
+      if (cur && s.lost && !cur.lost && !cur.pullTo) { delete s.lost; more = true; }
+      if (more) s.updatedAt++;
+      await db.put(s);
+      if (more) cloudPush(s);
+    }
+    if (reviewMode === "session" && openSid === s.id) {
+      if (curView === "review") openSession(s);
+      else reviewMode = "list";   // 別のタブを見ているときは、次に「きろく」を開いたときに読み直す
+    } else if (reviewMode === "list" && curView === "review") openHistory();
+  }).catch((e) => console.warn("cloud receive", e));
 }
 
 function snapshotPerson(key) {
@@ -1926,6 +2040,7 @@ function tick() {
       if (!r.hr[a.key]) { r.hr[a.key] = new Array(at).fill(null); r.people[a.key] = snapshotPerson(a.key); }
       r.hr[a.key][at] = (unsure(a) ? 0 : liveBpm(a, now)) || (same ? r.hr[a.key][at] ?? null : null);
       if (unsure(a)) a.heldRow = { r, off, at: now };
+      else if (a.device?.native && liveBpm(a, now)) { (a.recent = a.recent || []).push({ r, off, at: now, t: a.last, link: a.link, v: a.bpm }); if (a.recent.length > 8) a.recent.shift(); }
     }
     for (const k in r.hr) if (r.hr[k].length < r.t.length) r.hr[k].push(null);  // 外された選手
     r.end = endOf(r, now);
@@ -1974,20 +2089,21 @@ async function toggleRec() {
   } else {
     const now = Date.now();   // 停止を押した時刻。待っている時間は練習時間に入れない
     if (tickGap(now)) nativeResume("gap");
-    const r = recording, wait = !!gap; recording = null;
+    const r = recording, whole = !gap; recording = null;   // whole：停止までの分は手元にある（最後の1秒足らずを除く）
     r.end = endOf(r, now);
-    if (NATIVE) native({ cmd: "recStop", id: r.start, end: now, keep: wait });
+    if (NATIVE) native({ cmd: "recStop", id: r.start, end: now, keep: true });
     showRecState(0);
-    if (wait) {   // 裏の心拍がまだ届いていない：先に手元の分を保存し、画面では最大3秒だけ待つ。届かなくても、あとから取り込む
-      const e = { r, seq: 0 }; r.pullTo = now; pulls.set(r.id, e); notePulls();
-      touch(r); const kept = db.put(r).then(() => true, () => false);
+    if (NATIVE) {   // 先に手元の分を保存し、iPhone 側の控え（裏の心拍・停止する直前の心拍）を入れてから確定する。画面で待つのは最大3秒で、届かなくてもあとから取り込む
+      const e = { r, to: now, seq: 0, whole, tail: whole && ![...athletes.values()].some((a) => a.hold) ? lastTick : 0 }; r.pullTo = now; pulls.set(r.id, e); notePulls();
+      touch(r); const kept = serial(r.id, () => db.put(r)).then(() => true, () => false);
       const res = await new Promise((done) => { e.done = done; askWait = 3000; askNative(); setTimeout(() => { if (!e.busy) done("wait"); }, 3000); });   // 返事が届いて保存の途中なら、その結果を待つ
       e.done = null;
+      if (res === "gone") return;
       if (res !== "wait") recToast(res);
       else if (pulls.get(r.id) === e) recToast((await kept) ? "wait" : "error");
       return;
     }
-    if (r.t.length < 3) { db.del(r.id).catch(() => {}); recToast("short"); return; }
+    if (tooShort(r, now)) { db.del(r.id).catch(() => {}); recToast("short"); return; }
     try { await saveSession(r); recToast("saved"); } catch { recToast("error"); }
   }
 }
@@ -2375,7 +2491,8 @@ function openSession(s, pick) {
   $("rvCsv").onclick = () => exportCsv(s);
   $("rvDel").onclick = async () => {
     if (!confirm("この記録を削除しますか？")) return;
-    await db.del(s.id).catch(() => {}); dropPull(s); cloudForget(s.id); openHistory();
+    try { await removeSession(s.id, null, true); } catch { toast("削除できませんでした。記録は残っています。もう一度お試しください"); return; }
+    s.gone = true; openHistory();
   };
   if (!Array.isArray(s.t) || !isObj(s.hr)) { s.t = Array.isArray(s.t) ? s.t : []; s.hr = isObj(s.hr) ? s.hr : {}; }
   if (!isObj(s.people)) s.people = {};

@@ -31,6 +31,15 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     /// 接続番号：切れるたびに増やす。画面を離れている間に「切断 → 再接続」が終わっていても、
     /// 画面側が番号の違いで気づき、前の接続の心拍を使わないようにする
     private var links: [UUID: Int] = [:]
+    /// それぞれの接続が切れた時刻 [接続番号, 時刻(ミリ秒)]（新しい10回分）。切れたあとに画面側が前の心拍を使い回していないか、確かめるのに使う
+    private var ends: [UUID: [[Double]]] = [:]
+
+    private func cutLink(_ id: UUID) {
+        let link = links[id] ?? 0
+        ends[id, default: []].append([Double(link), (Date().timeIntervalSince1970 * 1000).rounded(.down)])
+        if let n = ends[id]?.count, n > 10 { ends[id]?.removeFirst(n - 10) }
+        links[id] = link + 1
+    }
 
     /// 画面が最後に「今の状態を教えて」と聞いた番号。画面側が、離れる前に作られた古い知らせを見分けるのに使う
     private var syncSeq = 0
@@ -66,7 +75,8 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private func emitState(_ id: UUID, _ state: String) {
         onState?(id.uuidString, state)
         events?.emit(["type": "state", "id": id.uuidString,
-                      "name": displayName(peripherals[id], id), "state": state, "link": links[id] ?? 0, "seq": syncSeq])
+                      "name": displayName(peripherals[id], id), "state": state, "link": links[id] ?? 0,
+                      "ends": ends[id] ?? [], "seq": syncSeq])
     }
 
     private static func stateName(_ s: CBManagerState) -> String {
@@ -204,7 +214,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         guard c.state == .poweredOn else {
             // Bluetooth 全体が止まると、心拍計ごとの切断の知らせが来ないことがある。小窓にも前の心拍を残さない
             for id in wanted {
-                links[id, default: 0] += 1
+                cutLink(id)
                 onState?(id.uuidString, "reconnecting")
             }
             return
@@ -234,7 +244,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        links[p.identifier, default: 0] += 1
+        cutLink(p.identifier)
         guard wanted.contains(p.identifier) else { return }
         emitState(p.identifier, "reconnecting")
         c.connect(p, options: nil)
