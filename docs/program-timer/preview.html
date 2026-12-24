@@ -29,10 +29,10 @@ summary{list-style:none;padding:14px 0;font-size:14px}summary::-webkit-details-m
 #names{display:grid;gap:8px;margin-top:8px}#names label{display:flex;align-items:center;gap:10px;white-space:nowrap}.actions{display:flex;gap:10px;margin:12px 0 15px}.actions button{color:#ac174b;font-size:13px;background:#fff6f8;flex:1;padding:6px}
 #durations{margin-top:10px}.sub{color:var(--sub);font-size:12px}#lock{margin:12px 0 0;color:#b91652;font-size:13px}footer{text-align:center;font-size:12px;color:var(--sub);margin-top:17px}
 @media(max-width:730px){main{max-width:480px;padding:14px 12px 24px}.layout{display:block}.card{padding:18px;border-radius:24px}header{margin:0 3px 14px}header b{font-size:18px}.clock{width:min(70%,245px);margin:17px auto 10px}#exercise{font-size:21px}#settings{margin-top:14px}.shortcut{margin-top:14px;padding-top:11px}.grid{gap:12px}h1{font-size:19px}.badge{font-size:12px}#total{font-size:14px}#next{font-size:13px}}
-</style>
+#pad{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}#pad button,#mute{padding:6px 0;font-size:13px;color:#ac174b;background:#fff7fa}#mute{padding:6px 11px}#pad button:focus{background:#ffdae6}#pad button:active{background:#ec2562;color:white}#try{margin:0 0 20px;padding:16px 20px}#try summary{padding:0 0 9px}#try summary>span{font-size:16px}#try .note{margin-top:8px}#try:not([open]) summary{padding:0}#try .row{margin-bottom:8px}@media(max-width:400px){#try{padding:12px}#pad button{font-size:12px}#pad{gap:4px}}</style>
 <main>
-<header><b><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="#f32867" d="M16 29C12 26 1 18 1 10A8 8 0 0 1 16 6A8 8 0 0 1 31 10Q31 18 16 29"/><path d="M4 14H10L13 9L17 20L20 14H28" stroke="white" stroke-width="2.3" fill="none" stroke-linejoin="round"/></svg>ぴこは～と</b><small>タイマー画面案・音なし</small></header>
-<div class="layout">
+<header><b><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="#f32867" d="M16 29C12 26 1 18 1 10A8 8 0 0 1 16 6A8 8 0 0 1 31 10Q31 18 16 29"/><path d="M4 14H10L13 9L17 20L20 14H28" stroke="white" stroke-width="2.3" fill="none" stroke-linejoin="round"/></svg>ぴこは～と</b><small>タイマー画面案・音声つき</small></header>
+<details open class="card" id="try"><summary><span><b>ひまりちゃんの声を聴く（採用版）</b><small>16種類</small></span></summary><div class="row"><span id="message" class="sub">好きな合図をタップしてね</span><button id="mute" aria-pressed="true">音声 オン</button></div><div id="pad"></div><p class="note">スタートすると進行に合わせて声が出ます。試聴中はタイマーを一時停止します。音声は同じ場所の voice フォルダから再生します。4分以上の分単位の声、電子音、ホイッスルは画面案では省略しています。</p></details><div class="layout">
 <section id="live" class="card">
 <div id="meta"></div><h2 id="exercise"></h2>
 <div class="clock"><svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="94"/><circle cx="100" cy="100" r="94" id="progress" pathLength="100" stroke-dasharray="100"/></svg>
@@ -118,7 +118,7 @@ function voice(q,left){
 }
 function render(){
  const t=clock(),q=at(t),done=q.done,locked=state!=='ready';
- if(done){state='end';pos=total}
+ if(done){if(state!=='end')stopSound();state='end';pos=total}
  $('live').className='card '+(done?'done':q.phase==='work'?'':'rest');
  $('meta').textContent=done?'全'+s+'セット':(q.a+1)+' / '+s+' セット　·　'+(q.i+1)+' / '+e+' 種目';
  $('exercise').textContent=done?'おつかれさま！':title(q.i);
@@ -162,4 +162,44 @@ $('step').onclick=()=>{
  state='pause';render()
 };
 configure(true);setInterval(()=>{if(state==='run')render()},100);
-</script></html>
+const labels={"start":"スタート！","p1":"1人目！","swap":"交代！","p2":"2人目！","p3":"3人目！","p4":"4人目！","p5":"5人目！","p6":"6人目！","p7":"7人目！","p8":"8人目！","m3":"あと3分！","m2":"あと2分！","m1":"あと1分！","s30":"あと30秒！","s10":"あと10秒！","s5":"あと5秒！"};
+let lastCall='',silent=false,playing=null;
+const tracks=new Map(Object.keys(labels).map(k=>[k,new Audio('voice/'+k+'.wav')]));
+function stopSound(){
+ const old=playing;playing=null;
+ if(old){old.onended=null;old.pause();old.currentTime=0}
+}
+function announce(keys){
+ stopSound();if(silent)return;
+ const queue=keys.filter(k=>tracks.has(k));
+ function playNext(){
+  playing=tracks.get(queue.shift())||null;if(!playing)return;
+  const sound=playing;sound.onended=playNext;
+  sound.currentTime=0;
+  sound.play().catch(()=>{if(playing===sound)$('message').textContent='voice フォルダと再生設定を確認してください'});
+ }
+ playNext();
+}
+function timedVoice(){
+ if(state!=='run')return;
+ const q=at(clock());if(q.done){stopSound();return}
+ const left=Math.ceil(q.remain),id=q.end+'_'+left;
+ if(id===lastCall)return;
+ lastCall=id;
+ const keys=[];
+ if(left===q.len){
+ if(q.phase==='work')keys.push(p>1?'p'+q.person:'start');
+ if(q.phase==='swap'&&p>1)keys.push('swap');
+ }
+ if(warning(left)&&(!keys.length||left>=10))keys.push(left>=60?'m'+left/60:'s'+left);
+ if(keys.length||left===q.len)announce(keys);
+}
+for(const k of ['start','swap','s30','s10','m3','m2','m1','s5','p1','p2','p3','p4','p5','p6','p7','p8']){
+ const btn=document.createElement('button');btn.textContent=labels[k];btn.dataset.cue=k;
+ btn.onclick=()=>{if(state==='run')$('play').click();if(silent)$('mute').click();announce([k]);$('message').textContent='試聴　'+labels[k]};
+ $('pad').append(btn);
+}
+$('mute').onclick=()=>{silent=!silent;stopSound();$('mute').textContent=silent?'音声 オフ':'音声 オン';$('mute').setAttribute('aria-pressed',String(!silent));};
+$('play').addEventListener('click',()=>{stopSound();if(state==='run'){if(!pos)lastCall='';timedVoice()}});
+for(const [id,ev] of [['step','click'],['jump','change'],['reset','click']])$(id).addEventListener(ev,()=>{stopSound();lastCall='';if(id!=='reset'&&state==='pause'){const q=at(pos);if(!q.done){const line=voice(q,Math.ceil(q.remain));announce(Object.keys(labels).filter(k=>line.includes(labels[k])))}}});
+setInterval(timedVoice,60);</script></html>
