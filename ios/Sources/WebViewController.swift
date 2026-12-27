@@ -38,6 +38,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     private let cloud = CloudStore()   // iCloud で記録を同期（設定でオンにしたときだけ動く）
     private let pip = PipController()  // 小窓（設定でオンにしたときだけ動く）
     private let store = ProStore()     // 有料機能（買い切り）
+    private let watch = WatchLink()    // Apple Watch に2人まで表示
     private var awayAt: Double = 0     // 最後に裏へ回った時刻（ミリ秒）
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
@@ -61,13 +62,21 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         #endif
         view = webView
         heartRate.events = self
-        heartRate.onHeartRate = { [weak self] id, bpm, contact in self?.pip.heartRate(id: id, bpm: bpm, contact: contact) }
-        heartRate.onState = { [weak self] id, state in self?.pip.connection(id: id, state: state) }
+        heartRate.onHeartRate = { [weak self] id, bpm, contact in
+            self?.pip.heartRate(id: id, bpm: bpm, contact: contact)
+            self?.watch.heartRate(id: id, bpm: bpm, contact: contact)
+        }
+        heartRate.onState = { [weak self] id, state in
+            self?.pip.connection(id: id, state: state)
+            self?.watch.connection(id: id, state: state)
+        }
         pip.onEvent = { [weak self] event in self?.emit(event) }
         pip.attach(to: webView)
         cloud.onEvent = { [weak self] event in self?.emit(event) }
         store.onEvent = { [weak self] event in self?.emit(event) }
         store.start()
+        watch.onEvent = { [weak self] event in self?.emit(event) }
+        watch.start()
     }
 
     override func viewDidLoad() {
@@ -125,6 +134,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
+        case "watch": watch.configure(body)
+        case "watchState": watch.report()
         case "proLoad": store.load()
         case "proBuy": store.buy()
         case "proRestore": store.restore()

@@ -5,6 +5,7 @@ options:
   developmentLanguage: ja   # App Store の「言語」を日本語に（前は英語と表示されていた）
   deploymentTarget:
     iOS: "15.0"
+    watchOS: "9.0"
 targets:
   HRTeam:
     type: application
@@ -17,6 +18,8 @@ targets:
       - path: www
         type: folder
         buildPhase: resources
+    dependencies:
+      - target: HRTeamWatch   # Apple Watch のアプリを中に入れる
     info:
       path: Info.plist
       properties:
@@ -47,6 +50,33 @@ targets:
         CODE_SIGN_ENTITLEMENTS: HRTeam.entitlements   # iCloud（記録の同期）
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+  # Apple Watch のアプリ：iPhone で受けた心拍を2人まで出す。バージョンは iPhone のアプリと同じにする
+  HRTeamWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+        excludes: [Info.plist]
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: ぴこは～と
+        CFBundleDevelopmentRegion: ja
+        CFBundleLocalizations: [ja]
+        CFBundleShortVersionString: "1.2"
+        CFBundleVersion: "1"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: jp.hrteammonitor.app
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.hrteammonitor.app.watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: "YES"
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"

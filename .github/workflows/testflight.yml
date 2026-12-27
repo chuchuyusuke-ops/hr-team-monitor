@@ -71,6 +71,7 @@ jobs:
           cd ios && xcodegen generate
           # ビルド番号は毎回増やす（TestFlight は同じ番号を受け付けない）
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Watch/Info.plist   # Apple Watch 側も同じ番号にする
           mkdir -p ~/private_keys
           # 貼り付けたキーの形を整える（Windows の改行・前後の空白・改行が消えた1行の形でも読めるように）
           python3 - <<'PY'
@@ -200,7 +201,7 @@ jobs:
           # 前後の空白・改行を取る
           ASC_KEY_ID=$(printf %s "$ASC_KEY_ID" | tr -d '[:space:]'); ASC_ISSUER_ID=$(printf %s "$ASC_ISSUER_ID" | tr -d '[:space:]'); APPLE_TEAM_ID=$(printf %s "$APPLE_TEAM_ID" | tr -d '[:space:]')
           xcodebuild -project HRTeam.xcodeproj -scheme HRTeam -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -destination 'generic/platform=iOS' \
             -archivePath build/HRTeam.xcarchive \
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
@@ -211,6 +212,8 @@ jobs:
           # 署名なしの archive にはエンタイトルメント（iCloud を使う許可）が入らない。
           # 仮の署名（ad-hoc）で入れておくと、書き出しのときの本番の署名に引き継がれる
           APP=$(ls -d build/HRTeam.xcarchive/Products/Applications/*.app)
+          # 中に入っている Apple Watch のアプリから先に署名する
+          for W in "$APP"/Watch/*.app; do codesign --force --sign - "$W"; done
           codesign --force --sign - --entitlements HRTeam.entitlements --generate-entitlement-der "$APP"
           codesign -d --entitlements - "$APP" | head -40
 
@@ -240,4 +243,5 @@ jobs:
           if [ "$UPLOAD" != yes ]; then
             echo "確認だけ（TestFlight には送っていません）。書き出したアプリのエンタイトルメント："
             cd build/export && unzip -q -o *.ipa && codesign -d --entitlements - Payload/*.app | head -60
+            ls Payload/*.app/Watch; codesign -dv Payload/*.app/Watch/*.app 2>&1 | grep -i identifier
           fi

@@ -1,0 +1,47 @@
+# Apple Watch の画面をシミュレーターで撮って確かめる（配布はしない。作業ブランチだけで動く）
+name: Watch screenshots
+on:
+  push:
+    branches: [claude/apple-watch]
+    paths: ["ios/**", ".github/workflows/watch-shot.yml"]
+permissions:
+  contents: read
+concurrency: { group: watch-shot, cancel-in-progress: true }
+jobs:
+  shot:
+    runs-on: macos-26   # シミュレーターを使うため（署名やキーは使わない）
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          mkdir -p www && cp ../index.html www/ && xcodegen generate
+          xcodebuild -project HRTeam.xcodeproj -target HRTeamWatch -configuration Debug -sdk watchsimulator \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build | tail -n 40
+      - name: Screenshots
+        working-directory: ios
+        run: |
+          xcrun simctl list devices available | grep -i -A20 watchos || true
+          APP=$(ls -d build/Debug-watchsimulator/*.app); mkdir -p shots
+          IDS=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=[x for k,v in json.load(sys.stdin)['devices'].items() if 'watchOS' in k for x in v]
+          s=[x for x in d if 'SE' in x['name']][:1]+[x for x in d if 'Series' in x['name'] or 'Ultra' in x['name']][-1:]
+          print(' '.join(x['udid'] for x in s))")
+          n=0
+          for U in $IDS; do
+            n=$((n+1)); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
+            xcrun simctl install "$U" "$APP"
+            for k in two one lost none nophone; do
+              xcrun simctl terminate "$U" jp.hrteammonitor.app.watchkitapp 2>/dev/null || true
+              xcrun simctl launch "$U" jp.hrteammonitor.app.watchkitapp -demo $k; sleep 6
+              xcrun simctl io "$U" screenshot "shots/$n-$k.png"
+            done
+            xcrun simctl shutdown "$U"
+          done
+          ls -la shots
+      - uses: actions/upload-artifact@v4
+        with: { name: watch-shots, path: ios/shots }
