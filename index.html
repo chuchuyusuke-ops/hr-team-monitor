@@ -1338,13 +1338,17 @@ function editAthlete(a) {
   };
   dlg.returnValue = "";   // 前に「保存」した結果が残っていると、Esc で閉じても保存されてしまう
   $("fCancel").onclick = () => dlg.close("cancel");   // 入力が途中・まちがいでも、確かめずに閉じる
+  const wasName = p.name || "";
   dlg.onclose = () => {
     if (dlg.returnValue !== "ok") return;
+    // 名前が変わった・名簿から選び直した：別の人に渡したものとして、ウォッチでは次の実測まで前の人の心拍を出さない（同じ名前の人もいる）
+    if ($("fName").value.trim() !== wasName && $("fName").value.trim() || $("fRoster").value) a.turn = Date.now();
     profiles[a.key] = { name: $("fName").value.trim() || p.name,
                         maxHr: $("fMax").value || "", age: $("fAge").value || "",
                         chara: $("fChara").value, photo };
     try { saveProfiles(); } catch { alert("保存できる容量を超えました。ほかの選手の写真を消してから試してください。"); }
     renderName(a); updateTile(a);
+    if (NATIVE) watchSync();   // だれの心拍かは、すぐにウォッチ側へ伝える
   };
   dlg.showModal();
 }
@@ -3263,10 +3267,12 @@ let watchOff = new Set(), watchInfo = {}, watchSent = "";   // watchOff：ウォ
 const watchable = () => [...athletes.values()].filter((a) => !a.removed && a.device && a.device.native && a.device.id);
 const watchPeople = () => watchable().filter((a) => !watchOff.has(a.key)).slice(0, WATCH_MAX);   // 画面にならんでいる順
 function watchSync() {
-  const list = watchPeople().map((a) => ({ id: String(a.device.id), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) }));
-  const s = JSON.stringify(list);
+  const all = watchable();
+  // no：設定の一覧と同じ番号（長い名前・同じ名前を見分ける）。turn：渡した人が変わった印。count：つないでいる心拍計の数
+  const list = watchPeople().map((a) => ({ id: String(a.device.id), no: all.indexOf(a) + 1, turn: String(a.turn || 0), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) }));
+  const s = JSON.stringify([list, all.length]);
   if (s === watchSent) return;
-  watchSent = s; native({ cmd: "watch", athletes: list });
+  watchSent = s; native({ cmd: "watch", athletes: list, count: all.length });
 }
 function renderWatch() {
   $("watchBox").hidden = !watchInfo.paired;
@@ -3276,7 +3282,7 @@ function renderWatch() {
     const name = profiles[a.key]?.name || "名無し", show = on.includes(a);
     const row = document.createElement("div"), label = document.createElement("span"), b = document.createElement("button");
     row.className = "cbHead"; row.style.marginTop = "6px";
-    label.className = "cbT"; label.textContent = name;
+    label.className = "cbT"; label.textContent = `${all.indexOf(a) + 1}　${name}`;   // ウォッチの小さな表示にも同じ番号が出る
     b.type = "button"; b.className = "sw" + (show ? " on" : ""); b.innerHTML = "<span></span>";
     b.setAttribute("role", "switch"); b.setAttribute("aria-checked", show ? "true" : "false"); b.setAttribute("aria-label", name + "をApple Watchに出す");
     b.onclick = () => {

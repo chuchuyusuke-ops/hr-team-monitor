@@ -2,7 +2,7 @@
 name: Watch screenshots
 on:
   push:
-    branches: [claude/apple-watch]
+    branches: [claude/apple-watch, claude/fix-review-5]
     paths: ["ios/**", ".github/workflows/watch-shot.yml"]
 permissions:
   contents: read
@@ -13,6 +13,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Logic tests
+        run: |
+          swiftc -o /tmp/logic ios/Sources/WatchBoard.swift ios/Watch/WatchLogic.swift ios/LogicTests/main.swift
+          /tmp/logic
       - run: brew install xcodegen
       - name: Build
         working-directory: ios
@@ -29,13 +33,13 @@ jobs:
           IDS=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=[x for k,v in json.load(sys.stdin)['devices'].items() if 'watchOS' in k for x in v]
-          s=[x for x in d if 'SE' in x['name']][:1]+[x for x in d if 'Series' in x['name'] or 'Ultra' in x['name']][-1:]
+          s=([x for x in d if '40mm' in x['name']] or [x for x in d if 'SE' in x['name']])[:1]+[x for x in d if 'Series' in x['name'] or 'Ultra' in x['name']][-1:]
           print(' '.join(x['udid'] for x in s))")
           n=0
           for U in $IDS; do
             n=$((n+1)); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
             xcrun simctl install "$U" "$APP"
-            for k in two eight rallyone rallytwo rallyfour rallyeight rallynophone; do
+            for k in two swapped oldtwo eight old off rallytwo rallyeight rallyold rallyzero rallymax rallyoff; do
               xcrun simctl terminate "$U" jp.hrteammonitor.app.watchkitapp 2>/dev/null || true
               xcrun simctl launch "$U" jp.hrteammonitor.app.watchkitapp -demo $k; sleep 6
               xcrun simctl io "$U" screenshot "shots/$n-$k.png"
