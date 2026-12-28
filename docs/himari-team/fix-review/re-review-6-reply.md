@@ -83,7 +83,7 @@
 | 名簿・キャラ・ひまり・タイマー・選手交代・声・小窓・テレビ・課金・ウォッチの設定（画面側） | 合格 | 全部合格 |
 | ウォッチの判断（`ios/LogicTests`、本物の Swift） | 24項目 | 29項目 全部合格 |
 | GitHub での自動試験（ブラウザ） | なし | [合格](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52270135986) |
-| iOS の確認ビルド（TestFlight への送信なし） | 合格 | **未完了**。GitHub の Mac が空かず、[ビルド](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52280033503)が始まっていません |
+| iOS の確認ビルド（TestFlight への送信なし） | 合格 | [合格](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52280033503)（`7cab030`。ウォッチのアプリ入り。`UPLOAD: no`） |
 
 - 前回の A-1〜A-6 は、第6回の再現手順（37通り）をすべてやり直して合格しています。2台のうち1台だけの切断、停止直前の切断・再接続・復帰・再起動の組み合わせも、この中に入っています。
 - 試験は、本物の IndexedDB・localStorage・ページの再読み込みを使い、Swift・iCloud・時計を模擬したものです。**実機の結果ではありません。**
