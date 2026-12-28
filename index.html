@@ -1058,16 +1058,26 @@ async function finishPull(e, lost) {
   const res = await serial(r.id, async () => {
     if (pulls.get(r.id) !== e) return "gone";   // 順番を待つ間に消された
     if (e.remote) { takeRemote(r, e.remote); e.remote = null; }
-    const had = r.lost;
+    const was = { t: r.t, hr: r.hr, people: r.people, end: r.end, lost: r.lost }, copies = [], seen = [];
     delete r.pullTo;
     r.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
     if (lost && !e.whole) r.lost = true;   // 分かるように印を残す。持っている分は消さない
+    // 待っている間に届いた、ほかの端末の版の心拍を合わせる
+    for (const x of e.extra || []) {
+      const mine = { ...r }, res = addRows(r, x.s);
+      if (res.doubt && res.win === x.s) copies.push(mine);
+      seen.push([x.name, res.doubt && res.win !== x.s]);
+    }
     const short = tooShort(r, e.to) || (lost && e.blank && !r.t.length && !hasNote(r));   // 待つ間に書いたメモ・写真があれば残す
     // 更新時刻は1だけ進める：ほかの端末のメモや削除のほうが新しければ、そちらを生かす（取り込みは人の編集ではない）
-    try { if (short) await db.del(r.id); else { r.updatedAt = verOf(r) + 1; await db.put(r); } }
-    catch { r.pullTo = e.to; delete r.stopped; if (!had) delete r.lost; return "error"; }   // iPhone 側の分も残し、あとでやり直す
-    if (!short) cloudPush(r);
+    try { if (short) await db.del(r.id); else { r.updatedAt = verOf(r) + 1 + copies.length; await db.put(r); } }
+    catch { Object.assign(r, was); r.pullTo = e.to; delete r.stopped; if (!was.lost) delete r.lost; return "error"; }   // iPhone 側の分も残し、あとでやり直す
     dropPull(r);
+    if (!short) {
+      copies.forEach((c, i) => { c.updatedAt = verOf(r) - copies.length + i; keepCopy(c); });
+      cloudPush(r);
+      for (const [name, keep] of seen) if (keep) cloud.keep.add(name); else cloud.had.set(name, [hrRank(r), hrCount(r)]);
+    }
     return short ? "short" : r.lost ? "lost" : "saved";
   });
   e.busy = false;
@@ -1091,7 +1101,7 @@ function removeSession(id, known, tellCloud) {
     if (e) { e.r.gone = true; dropPull(e.r); }
     if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null);
-    for (const set of [cloud.had, cloud.same]) for (const n of set) if (n.startsWith(id + "__")) set.delete(n);
+    for (const set of [cloud.had, cloud.same, cloud.keep]) for (const n of [...set.keys()]) if (n.startsWith(id + "__")) set.delete(n);
     if (restored.delete(id)) saveRestored();
     if (tellCloud) cloudForget(id, cur ? verOf(cur) : 0);
     return true;
@@ -1922,7 +1932,8 @@ const db = (() => {
 const CLOUD_KEY = "hrTeamMonitor.cloud.v1", CLOUD_DEL_KEY = "hrTeamMonitor.cloudDeleted.v1";
 const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, waiting: new Set(), bad: new Set(),
   files: new Map(),   // 記録の番号 → iCloud にあるファイル { best, list }
-  had: new Set(),     // 心拍を手元に取り込んで保存できたファイル
+  had: new Map(),     // 心拍を手元に取り込んで保存できたファイル → そのときの手元の心拍 [確かさ, 値の数]
+  keep: new Set(),    // 心拍が食い違い、どちらが正しいか決められないファイル。片づけない
   same: new Set() };  // 手元の記録と同じ心拍がそろっていると、読んで確かめたファイル
 // 消したと決まった時刻（番号 → 時刻）。この時刻までの版は、取り寄せている途中で遅れて届いても戻さない
 const CLOUD_GONE_KEY = "hrTeamMonitor.cloudGone.v1";
@@ -1952,17 +1963,28 @@ function saveSession(s) {
     if (e && e.r !== s) { e.r.memo = s.memo || ""; e.r.photos = s.photos || []; s = e.r; }   // 開いたあとで取り込み待ちになった：待っているほうに書く
     const stamp = (v) => { s.updatedAt = Math.max(verOf(s), v); touch(s); s.updatedAt = Math.max(s.updatedAt, goneAt(s.id) + 1); };
     if (e) { stamp(0); await db.put(s); return; }
+    let copy = null;
     await db.update(s.id, (cur) => {
       if (cur && cur !== s) {   // 画面を開いたあとに iCloud などから足された心拍・写真を、古い控えで消さない
-        addRows(s, cur); if (s.lost && !cur.lost && !cur.pullTo) delete s.lost;
+        const before = { ...s }, res = addRows(s, cur);
+        if (res.doubt) copy = res.win === cur ? { ...before, updatedAt: Math.max(verOf(s), verOf(cur)) + 1 } : cur;   // 使わなかったほうも、元データとして残す
+        if (copy && copy !== cur) s.updatedAt = copy.updatedAt;
         if (mine && !mine.photos) s.photos = cur.photos || [];
       }
       stamp(cur ? verOf(cur) : 0);
       return s;
     });
+    if (copy) { keepCopy(copy); }
     cloudPush(s);
   });
 }
+// 食い違いで使わなかった手元の心拍を、元データとして iCloud に残す（同じ版がもうあれば、それを片づけないだけ）
+function keepCopy(s) {
+  const name = fileOf(s);
+  cloud.keep.add(name);
+  if (!cloud.files.get(s.id)?.list.some((f) => f.name === name)) cloudPush(s);
+}
+const fileOf = (s) => `${s.id}__${verOf(s)}.json`;
 // 画面で書いていて、まだ保存していない入力（記録の番号 → { photos：写真も直したか, fail：保存に失敗した記録 }）。保存できるまで、ほかの端末の内容で上書きしない
 const edits = new Map();
 // 保存に失敗した入力：画面を移っても持っておき、保存できるまでやり直す。メモの文字は、アプリを閉じても残るように別の場所にも書いておく
@@ -2010,37 +2032,66 @@ async function loadDrafts() {
 }
 let memoView = null;   // いま開いているメモ欄 { id, refresh }
 const memoBusy = (id) => edits.has(id) || (reviewMode === "session" && openSid === id && !!document.activeElement && document.activeElement.id === "memoText");
-// 同じ記録の、もう一方の控えにだけある心拍を足す（すでに値がある所は変えない）。足したら true
+// ---- 同じ記録の2つの控えの心拍を合わせる ----
+// メモの新しさ（updatedAt）と、心拍の確かさは別に決める。心拍の確かさ：
+//   2 iPhone 側の控えと照合して確定した（stopped）／1 前の版の記録（印がない）／0 取り込みが終わっていない・一部の心拍なし
+const hrRank = (s) => (s.lost || s.pullTo ? 0 : s.stopped ? 2 : 1);
+const hrCount = (s) => { let n = 0; for (const k in s.hr) if (Array.isArray(s.hr[k])) for (const v of s.hr[k]) if (v != null) n++; return n; };
+const hrText = (s) => JSON.stringify([s.t, Object.keys(s.hr || {}).sort().map((k) => [k, s.hr[k]])]);
+// どちらの心拍を先に使うか。確かさ → 値の多いほう → それも同じなら中身で決める（どの端末でも、どの順で届いても同じ答えになるように）
+function hrOrder(a, b) {
+  const d = hrRank(a) - hrRank(b) || hrCount(a) - hrCount(b);
+  if (d) return d;
+  const x = hrText(a), y = hrText(b);
+  return x === y ? 0 : x > y ? 1 : -1;
+}
+// x の心拍を r に合わせる。返すもの：changed：r が変わった／doubt：同じ人・同じ秒の値が食い違い、どちらが正しいか決められない（元のファイルを残す）／win：食い違いで使ったほう
 function addRows(r, x) {
-  if (r.memoOnly || x.memoOnly || r.start !== x.start || !Array.isArray(x.t) || !Array.isArray(r.t)) return false;
-  let changed = false;
-  const have = new Set(r.t), add = [...new Set(x.t)].filter((o) => !have.has(o));
-  if (add.length) {
-    const rows = [...r.t.map((off, i) => [off, i]), ...add.map((off) => [off, -1])].sort((a, b) => a[0] - b[0]);
-    for (const k in r.hr) r.hr[k] = rows.map(([, i]) => (i < 0 ? null : r.hr[k][i] ?? null));
-    r.t = rows.map(([off]) => off); changed = true;
+  const no = { changed: false, doubt: false, win: r };
+  if (!Array.isArray(x.t) || !Array.isArray(r.t) || !isObj(x.hr) || !isObj(r.hr)) return { ...no, doubt: true };
+  if (r.memoOnly && x.memoOnly) return no;
+  if (r.memoOnly || x.memoOnly || r.start !== x.start) return { ...no, doubt: true };   // 同じ番号の別の記録：混ぜない
+  const keysOf = (t) => { const n = new Map(); return t.map((off) => { const c = n.get(off) || 0; n.set(off, c + 1); return off + "#" + c; }); };   // 前の版には、同じ秒の行が2つある記録がある
+  const rk = keysOf(r.t), xk = keysOf(x.t), xi = new Map(xk.map((k, i) => [k, i])), have = new Set(rk);
+  const a = hrRank(r), b = hrRank(x), people = { ...r.people };
+  let win = r, clash = false, hid = false, changed = false;
+  const val = (s, k, i) => (i === undefined || i < 0 || !Array.isArray(s.hr[k]) ? null : s.hr[k][i] ?? null);
+  const both = Object.keys(r.hr).filter((k) => k in x.hr);
+  if (both.some((k) => rk.some((key, i) => { const j = xi.get(key); return j !== undefined && val(r, k, i) !== val(x, k, j); }))) win = hrOrder(r, x) >= 0 ? r : x;
+  const rows = [...r.t.map((off, i) => [off, i, xi.get(rk[i])]), ...x.t.map((off, j) => [off, -1, j]).filter((q) => !have.has(xk[q[2]]))];
+  if (rows.length > r.t.length) { rows.sort((p, q) => p[0] - q[0]); changed = true; }
+  const hr = {};
+  for (const k of new Set([...Object.keys(r.hr), ...Object.keys(x.hr)])) {
+    if (!(k in r.hr)) { people[k] = x.people?.[k]; changed = true; }
+    hr[k] = rows.map(([, i, j]) => {
+      const u = val(r, k, i), v = val(x, k, j);
+      if (u === v) return u;
+      if (!(k in r.hr) || i < 0) { changed = true; return v; }   // r にはその人・その秒の行がない
+      if (!(k in x.hr) || j === undefined) return u;             // x にはない
+      // 両方に同じ秒の行がある。空欄と値：確かさが同じなら値を入れる。確かさがちがえば、確かなほうの空欄を生かす（欠測を、切れる前の心拍で埋めない）
+      if ((u === null || v === null) && a === b) { if (u === null) changed = true; return u ?? v; }
+      if (u === null || v === null) hid = true; else clash = true;
+      const w = a !== b ? (a > b ? u : v) : win === r ? u : v;
+      if (w !== u) changed = true;
+      return w;
+    });
   }
-  const at = new Map(r.t.map((off, i) => [off, i]));
-  for (const k in x.hr) {
-    if (!r.hr[k]) { r.hr[k] = new Array(r.t.length).fill(null); r.people[k] = x.people[k]; changed = true; }
-    x.t.forEach((off, j) => { const i = at.get(off), v = x.hr[k][j]; if (v != null && r.hr[k][i] == null) { r.hr[k][i] = v; changed = true; } });
-  }
-  const end = Math.max(r.end, x.end);
+  // 確定版（2）と未確定版（0）なら、確定版が正しい。それ以外の食い違いは決められない
+  const doubt = (clash || hid) && !(Math.max(a, b) === 2 && Math.min(a, b) === 0);
+  r.t = rows.map(([off]) => off); r.hr = hr; r.people = people;
+  if (b > a && !r.pullTo) { delete r.lost; if (x.stopped) r.stopped = x.stopped; changed = true; }
+  const end = endOf(r, Math.max(r.end, x.end) || r.end);
   if (end > r.end) { r.end = end; changed = true; }
-  return changed;
+  return { changed, doubt, win: a === b ? win : a > b ? r : x };
 }
-// 取り込み待ちの記録に、ほかの端末で直した新しいメモ・写真を入れる（心拍は両方を合わせる）
-function adopt(r, s) {
-  r.memo = s.memo || ""; r.photos = s.photos || []; r.updatedAt = s.updatedAt;
-  const end = r.end; addRows(r, s); r.end = endOf(r, end);
-}
-// ほかの端末の版を、取り込み待ちの記録に入れる。書きかけのメモがあればそれを残し、心拍（と、手元で直していない写真）だけを入れる
+// 取り込み待ちの記録に、ほかの端末の新しいメモ・写真を入れる。書きかけのメモがあればそれを残す。
+// 心拍はここでは入れない：iPhone 側の控えの実測が先。確定するときに合わせる（e.extra）
 function takeRemote(r, s) {
-  const mine = edits.get(r.id), newer = s.updatedAt > verOf(r);
-  if (!mine && newer) adopt(r, s);
-  else {
-    const end = r.end; addRows(r, s); r.end = endOf(r, end);
-    if (mine && newer) { if (!mine.photos) r.photos = s.photos || []; r.updatedAt = s.updatedAt; }   // 次の保存は、これより新しい版になる
+  const mine = edits.get(r.id);
+  if (s.updatedAt > verOf(r)) {
+    if (!mine) { r.memo = s.memo || ""; r.photos = s.photos || []; }
+    else if (!mine.photos) r.photos = s.photos || [];
+    r.updatedAt = s.updatedAt;   // 次の保存は、これより新しい版になる
   }
   if (memoView && memoView.id === r.id) memoView.refresh();
 }
@@ -2131,11 +2182,12 @@ async function cloudMerge(items) {
       }
       if (v > b.t) cloudPush(s);
       if (b.t <= goneAt(id)) continue;   // 消したあとに残っていた古い版
-      if (v < b.t) want(b);
+      const wait = (f) => pulls.get(id)?.extra?.some((x) => x.name === f.name);   // 取り込み待ちの記録：確定するときに合わせるために持っている
+      if (v < b.t && !wait(b)) want(b);
       // 同じ記録の古い版：手元にない心拍が入っているかもしれないので、読んで足す。片づけるのは、まとめた版がそろったと確かめてから
       const old = (names.get(id) || []).filter((f) => f.name !== b.name);
-      for (const f of old) if (!f.del && f.t > goneAt(id) && !cloud.had.has(f.name)) want(f);
-      if (old.length && v === b.t && !cloud.same.has(b.name)) want(b);
+      for (const f of old) if (!f.del && f.t > goneAt(id) && !cloud.had.has(f.name) && !cloud.keep.has(f.name) && !wait(f)) want(f);
+      if (old.length && v === b.t && !cloud.same.has(b.name) && !wait(b)) want(b);
       if (old.length) tidyCloud(id);
     }
     for (const [id, s] of local) if (!best.has(id) && !(recording && recording.id === id)) cloudPush(s);
@@ -2149,15 +2201,18 @@ async function cloudMerge(items) {
     if (cloud.again) { const a = cloud.again; cloud.again = null; cloudMerge(a); }
   }
 }
-// 古いファイルを片づける。いちばん新しいファイルが手元の記録と同じで、iCloud に送り終わり、古い版の心拍も入っているときだけ
+// 古いファイルを片づける。いちばん新しいファイルが手元の記録と同じで、iCloud に送り終わり、古い版の心拍も入っているときだけ。
+// 取り込んだあとで手元の心拍が減っていたら片づけず、もう一度読んで足す
 function tidyCloud(id) {
   return serial(id, async () => {
     const f = cloud.files.get(id);
-    if (!f || f.best.del || f.best.up === false || !cloud.same.has(f.best.name) || pulls.has(id)) return;
+    if (!f || f.best.del || f.best.up === false || !cloud.same.has(f.best.name) || pulls.has(id) || unread.has(id)) return;
     const s = await db.get(id);
     if (!s || verOf(s) !== f.best.t) return;
+    const rank = hrRank(s), n = s.memoOnly ? 0 : hrCount(s);
+    const safe = (x) => { if (cloud.keep.has(x.name)) return false; const h = cloud.had.get(x.name); if (h && (rank > h[0] || (rank === h[0] && n >= h[1]))) return true; if (h) cloud.had.delete(x.name); return false; };
     f.list = f.list.filter((x) => {
-      if (x.name === f.best.name || !(x.del || x.t <= goneAt(id) || cloud.had.has(x.name))) return true;
+      if (x.name === f.best.name || !(x.del || x.t <= goneAt(id) || safe(x))) return true;
       native({ cmd: "cloudRemove", name: x.name }); return false;
     });
   }).catch(() => {});
@@ -2172,40 +2227,38 @@ async function cloudReceive(name, json) {
   if (s.id !== Number(m[1])) { cloud.bad.add(name); return; }
   s.updatedAt = Number(m[2]);
   await serial(s.id, async () => {
-    if (recording && recording.id === s.id) return;
+    if ((recording && recording.id === s.id) || unread.has(s.id)) return;
     const e = pulls.get(s.id);
     let cur;
     try { cur = e ? e.r : await db.get(s.id); } catch { return; }   // 今は読めない：次の確認で入れる
     if (s.updatedAt <= goneAt(s.id)) return;   // 取り寄せている間に、この版より後で消された
     if (readCloudDels()[s.id]) return;
-    if (cur && verOf(cur) >= s.updatedAt) {
-      // 手元のほうが新しい（同じ）版：メモと写真は手元のまま、手元にない心拍だけを足す
-      let more = addRows(cur, s);
-      if (e) cur.end = endOf(cur, cur.pullTo || cur.end);
-      else if (cur.lost && !s.lost) { delete cur.lost; more = true; }
-      const same = verOf(cur) === s.updatedAt, lacks = same && addRows(s, cur);   // 同じ時刻の名前でも中身が違うことがある
-      if (e) { if (more) await db.put(cur); }
-      else if (more || lacks) { cur.updatedAt = verOf(cur) + 1; await db.put(cur); cloudPush(cur); }
-      cloud.had.add(name);
-      if (same && !more && !lacks) cloud.same.add(name);
-      if (!more || memoBusy(cur.id)) return;
-      s = cur;
+    if (e) {   // 取り込み待ち：心拍は、iPhone 側の控えの実測を入れて確定するときに合わせる。それまでは取り込んだことにしない（元のファイルも消さない）
+      e.extra = e.extra || [];
+      if (!e.extra.some((x) => x.name === name)) e.extra.push({ name, s });
+      if (s.updatedAt <= verOf(cur)) return;
+      if (memoBusy(s.id)) { if (!e.remote || e.remote.updatedAt < s.updatedAt) e.remote = s; return; }   // 書き終わってから入れる
+      takeRemote(cur, s); s = cur; await db.put(s);
     } else {
-      // 開いている記録のメモを書いている途中なら、書き終わってから入れる
-      if (memoBusy(s.id)) {
-        if (!e) { cloud.later = true; return; }
-        if (e.remote) { const [n, o] = e.remote.updatedAt > s.updatedAt ? [e.remote, s] : [s, e.remote]; addRows(n, o); s = n; }
-        e.remote = s; return;
-      }
-      if (e) { takeRemote(e.r, s); s = e.r; await db.put(s); cloud.had.add(name); }   // 取り込み待ちは続ける
+      const newer = !cur || s.updatedAt > verOf(cur), same = !!cur && s.updatedAt === verOf(cur);
+      if (newer && memoBusy(s.id)) { cloud.later = true; return; }   // 開いている記録のメモを書いている途中なら、書き終わってから入れる
+      if (!cur) { await db.put(s); cloud.had.set(name, [hrRank(s), hrCount(s)]); cloud.same.add(name); }
       else {
-        // この端末にだけある心拍は残す。足したら1つ新しい版にして、ほかの端末にも送る
-        let more = !!cur && addRows(s, cur);
-        if (cur && s.lost && !cur.lost && !cur.pullTo) { delete s.lost; more = true; }
-        if (more) s.updatedAt++;
-        await db.put(s);
-        cloud.had.add(name);
-        if (more) cloudPush(s); else cloud.same.add(name);
+        // メモと写真は新しい版のもの。心拍は、新しい・古いに関係なく確かなほうを使う
+        const r = newer ? s : { ...cur }, x = newer ? cur : s, mine = { ...cur }, got = { ...s };
+        const res = addRows(r, x), lost = res.doubt && (res.win === r ? x : newer ? got : mine);   // lost：食い違いで使わなかったほう
+        const lacks = same && hrText(plain(r)) !== hrText(got);   // 同じ時刻の名前でも中身が違うことがある
+        let copy = null;
+        if (lost && lost.id && (lost === cur || lost === mine)) { copy = { ...mine }; if (same) { copy.updatedAt = verOf(cur) + 1; r.updatedAt = copy.updatedAt; } }   // 手元の値を使わない：先に元データとして送っておく
+        const more = res.changed || lacks;
+        if (more) r.updatedAt = verOf(r) + 1;
+        if (more || newer) await db.put(r);
+        if (copy) { keepCopy(copy); }
+        if (more) cloudPush(r);
+        if (lost && !copy) cloud.keep.add(name); else cloud.had.set(name, [hrRank(r), hrCount(r)]);
+        if (!more && (same || newer)) cloud.same.add(name);
+        if (!newer && (!res.changed || memoBusy(r.id))) return;
+        s = r;
       }
     }
     if (reviewMode === "session" && openSid === s.id) {
@@ -2215,6 +2268,9 @@ async function cloudReceive(name, json) {
   }).catch((e) => console.warn("cloud receive", e));
   if ((cloud.files.get(s.id)?.list.length || 0) > 1) tidyCloud(s.id);
 }
+
+// バックアップや iCloud から読んだときと同じ形にそろえた心拍（読み書きで形が変わるだけの違いを、内容の違いと取り違えない）
+function plain(s) { try { return sanitizeSession({ ...s, memo: "", photos: [] }, []); } catch { return s; } }
 
 function snapshotPerson(key) {
   const p = profiles[key] || {};

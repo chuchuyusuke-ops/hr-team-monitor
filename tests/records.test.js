@@ -142,7 +142,17 @@ test("【N2】2台が同じ2つの版を別の順で受けても、同じ内容�
   const out = []; for (const mine of [[full], [two]]) { const p = await boot(b, u, { db: mine, files: [full, two] }); await cloudOn(p); await sync(p, 6); const s = (await db(p))[0]; out.push([s.t, s.hr, s.memo]); } eq(out[0], out[1], "2台の内容"); });
 test("【N2】値が違わなければ、まとめた版を確かめてから古い版を片づける", (b, u) => n2(b, u, [], [full, { ...two, hr: { "ble:A": [90, 91] } }], (s, g) => { eq(col(s), up(63), "心拍"); eq(s.memo, "新しいメモ", "メモ"); eq(Object.keys(g.files).length, 1, "残ったファイルの数"); }));
 test("【N2】送り終わる前は、何も消さない", async (b, u) => { const p = await boot(b, u, { db: [good], files: [good, stale()] }); await p.evaluate(() => { G.up = false; }); await cloudOn(p); await sync(p, 4); eq((await G(p)).removed, [], "消したファイル"); });
-test("【N2】まとめた版の保存に失敗 → 何も消さず、次に155とメモ", async (b, u) => { const p = await boot(b, u, { db: [good], files: [good, stale()] }); await p.evaluate(() => { fail.put = 3; }); await cloudOn(p); eq((await G(p)).removed.filter((n) => n === fname(good)), [], "消したファイル"); await sync(p, 5); isGood((await db(p))[0]); });
+test("【N2】まとめた版の保存に失敗 → 何も消さず、次に155とメモ", async (b, u) => { const p = await boot(b, u, { db: [good], files: [good, stale()] }); await p.evaluate(() => { fail.put = 1e9; }); await cloudOn(p); eq((await G(p)).removed.filter((n) => n === fname(good)), [], "消したファイル"); await p.evaluate(() => { fail.put = 0; }); await sync(p, 5); isGood((await db(p))[0]); });
+
+test("【N2】3つの版がどの順番で届いても、同じ内容に落ち着く", async (b, u) => {
+  const a = good, c = stale(), d = rec({ A: [171, 168, 155, 150], B: [120, 121, 122, 123] }, { lost: true, updatedAt: ID + 90000, memo: "いちばん新しいメモ" }), out = [];
+  for (const o of [[a, c, d], [d, c, a], [c, a, d], [c, d, a]]) { const p = await boot(b, u); await cloudOn(p); for (const s of o) { await p.evaluate((s) => file(s), s); await sync(p, 2); } await sync(p, 6); const s = (await db(p))[0]; out.push([s.t, s.hr, s.memo, !!s.lost]); await p.context().close(); }
+  eq(out[0], [[0, 1, 2, 3], { "ble:A": [171, 168, 155, 150], "ble:B": [120, 121, 122, 123] }, "いちばん新しいメモ", false], "内容"); for (const x of out) eq(x, out[0], "順番による違い"); });
+test("【N2】取り込み待ちの間に古い168の版が届いても、控えの155で確定する", async (b, u) => {
+  const p = await boot(b, u, { db: [{ ...good, stopped: undefined, pullTo: ID + 2120, hr: { "ble:A": [171, 168, null], "ble:B": [120, 121, 122] } }] });
+  await p.evaluate(([id]) => { localStorage.setItem("hrTeamMonitor.pulls.v1", JSON.stringify([{ id, start: id, to: id + 2120, whole: true, tail: id + 2100, recent: [], redo: [["ble:A", 2, 168, id + 2100]] }])); G.recs[id] = [[id + 1800, "A", 155, 1]]; }, [ID]);
+  await reload(p); await p.evaluate(() => { G.hold = true; }); await p.evaluate((s) => file(s), stale()); await cloudOn(p); await run(p, 40000); await p.evaluate(() => { G.hold = false; }); await run(p, 40000); await sync(p, 5);
+  const [s] = await db(p); isGood(s); yes(!s.pullTo, "確定していない"); });
 
 // ---- N3：メモ保存の直前の読み込みに失敗 ----
 async function n3(b, base) {   // 画面は2行の古い内容、保存先は63行
