@@ -1,14 +1,16 @@
 import SwiftUI
 import WatchConnectivity
+import WatchKit
 
 @main
 struct PikoheartWatchApp: App {
     @StateObject private var phone = PhoneLink()
+    @StateObject private var rally = Rally()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            TeamView(phone: phone)
+            TeamView(phone: phone, rally: rally)
                 .onChange(of: phase) {
                     // 手首を下げて画面が暗くなっている間（.inactive）も、動ける間は聞き続ける
                     phone.active = $0 != .background
@@ -16,6 +18,34 @@ struct PikoheartWatchApp: App {
                 }
         }
     }
+}
+
+/// ラリーの数を数える。アプリを閉じても数は残る（iPhone には送らない・記録には関わらない）
+final class Rally: ObservableObject {
+    @Published private(set) var count: Int { didSet { UserDefaults.standard.set(count, forKey: "rally") } }
+    @Published private(set) var last: Int { didSet { UserDefaults.standard.set(last, forKey: "rallyLast") } }   // 前回の数
+
+    init() {
+        count = UserDefaults.standard.integer(forKey: "rally")
+        last = UserDefaults.standard.integer(forKey: "rallyLast")
+        #if DEBUG
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("rally") }) {   // 画面の確認用：18回 → 0に → 24回 → 1つもどす
+            count = 0; last = 0
+            for _ in 0..<18 { add() }
+            clear(); restore(); clear()
+            for _ in 0..<24 { add() }
+            minus()
+        }
+        #endif
+    }
+
+    func add() { count = min(count + 1, 9999); buzz(.directionUp) }
+    func minus() { if count > 0 { count -= 1; buzz(.click) } }
+    /// 0にもどす。その前の数は「前回」に残す
+    func clear() { if count > 0 { last = count; count = 0; buzz(.click) } }
+    /// まちがえて0にしたとき、前回の数から続ける
+    func restore() { if count == 0, last > 0 { count = last; last = 0; buzz(.click) } }
+    private func buzz(_ kind: WKHapticType) { WKInterfaceDevice.current().play(kind) }
 }
 
 struct Person: Equatable {
@@ -107,7 +137,9 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         return [a, b, c] + more
     }
 
-    private func demo(_ kind: String) {
+    private func demo(_ name: String) {
+        let kind = name.replacingOccurrences(of: "rally", with: "")
+        UserDefaults.standard.set(kind == name ? 0 : 1, forKey: "page")
         let far = Date().addingTimeInterval(3600)
         let a = Person(name: "さくら", bpm: 168, max: 190, state: "connected", contact: true, measuredAt: far)
         let b = Person(name: "ひなた", bpm: 124, max: 190, state: "connected", contact: true, measuredAt: far)
@@ -132,9 +164,50 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
 struct TeamView: View {
     @ObservedObject var phone: PhoneLink
+    @ObservedObject var rally: Rally
     @Environment(\.isLuminanceReduced) private var dimmed
+    @AppStorage("page") private var page = 0   // 最後に見ていた画面をおぼえる
 
+    /// 横にめくる：1枚め＝心拍、2枚め＝心拍とラリーのカウンター
     var body: some View {
+        TabView(selection: $page) {
+            hearts.tag(0)
+            VStack(spacing: 4) {
+                strip
+                RallyView(rally: rally)
+            }
+            .padding(.horizontal, 2)
+            .tag(1)
+        }
+        .tabViewStyle(.page)
+    }
+
+    /// カウンターの上に出す、小さな心拍（1〜4人は2列、5〜8人は4列）
+    private var strip: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let keep = dimmed || context.date < phone.keepUntil
+            let fresh = phone.lastReply.map { keep || context.date.timeIntervalSince($0) <= 8 } ?? false
+            let list = fresh ? phone.people : []
+            if list.isEmpty {
+                Text("心拍はまだ届いていません").font(.system(size: 12, weight: .bold)).foregroundColor(.secondary).frame(height: 30)
+            } else {
+                let columns = list.count > 4 ? 4 : min(2, list.count)
+                VStack(spacing: 2) {
+                    ForEach(Array(stride(from: 0, to: list.count, by: columns)), id: \.self) { i in
+                        HStack(spacing: 2) {
+                            ForEach(i..<(i + columns), id: \.self) { n in
+                                if n < list.count { SmallCard(person: list[n], now: context.date, keep: keep, wide: columns == 1, small: true) }
+                                else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                            }
+                        }
+                        .frame(height: 31)
+                    }
+                }
+            }
+        }
+    }
+
+    private var hearts: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let keep = dimmed || context.date < phone.keepUntil
             let fresh = phone.lastReply.map { keep || context.date.timeIntervalSince($0) <= 8 } ?? false
@@ -184,23 +257,64 @@ struct SmallCard: View {
     let now: Date
     let keep: Bool
     let wide: Bool   // true：名前と数字を横にならべる
+    var small = false   // カウンターの上に出すとき
 
     var body: some View {
         let bpm = person.live(now, keep)
-        let name = Text(person.name).font(.system(size: wide ? 16 : 12, weight: .bold)).lineLimit(1)
+        let name = Text(person.name).font(.system(size: wide ? 16 : small ? 10 : 12, weight: .bold)).lineLimit(1)
         let number = Text(bpm.map(String.init) ?? "--")
-            .font(.system(size: wide ? 28 : 22, weight: .heavy, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
+            .font(.system(size: wide ? (small ? 22 : 28) : small ? 18 : 22, weight: .heavy, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
             .opacity(bpm != nil && person.old(now) ? 0.55 : 1)
         Group {
             if wide { HStack { name; Spacer(minLength: 4); number } }
             else { VStack(spacing: -3) { name; number } }
         }
         .foregroundColor(PersonCard.color(0x351927))
-        .padding(.horizontal, wide ? 10 : 4)
+        .padding(.horizontal, wide ? 10 : small ? 2 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 10).fill(PersonCard.fill(bpm, person.max)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(bpm.map { "\(person.name)、心拍 \($0)" } ?? "\(person.name)、\(person.note(now, keep))")
+    }
+}
+
+/// ラリーのカウンター：大きなピンクの面をタップするたびに1つ増えて、ふるえる
+struct RallyView: View {
+    @ObservedObject var rally: Rally
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Button { rally.add() } label: {
+                Text("\(rally.count)")
+                    .font(.system(size: 60, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(PersonCard.color(0xf52268)))
+                    .foregroundColor(.white)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("ラリー \(rally.count)回。タップで1つ増やす")
+            HStack(spacing: 4) {
+                if rally.count == 0 && rally.last > 0 { small("\(rally.last)にもどす") { rally.restore() } }
+                else { small("−1") { rally.minus() } }
+                if rally.last > 0 && rally.count > 0 {
+                    Text("前回 \(rally.last)").font(.system(size: 12, weight: .bold)).foregroundColor(.secondary).lineLimit(1).fixedSize()
+                }
+                small("0にする") { rally.clear() }
+            }
+            .frame(height: 26)
+        }
+    }
+
+    private func small(_ title: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Text(title).font(.system(size: 13, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.22)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
