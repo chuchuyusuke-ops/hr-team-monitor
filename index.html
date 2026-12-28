@@ -1140,7 +1140,9 @@ async function loadPulls() {
       addPull(s, { whole: n.whole === true, tail: Number(n.tail) || 0, recent: list(n.recent) });
       if (pulls.get(id)?.r === s) for (const x of Array.isArray(n.redo) ? n.redo : []) if (Array.isArray(x)) {   // 空欄に戻したあと、保存できないまま閉じられた行
         const [k, off, v, at] = x, i = s.t.lastIndexOf(off);
-        if (i >= 0 && s.hr[k]?.[i] === v) blankRow(s, k, off, v, Number(at) || 0);
+        // 空欄のまま保存できていた場合も、控えから入れ直せるように覚え直す
+        if (i >= 0 && s.hr[k]?.[i] == null) { const e = pulls.get(id); (e.redo = e.redo || []).push([k, off, v, Number(at) || 0]); }
+        else if (i >= 0) blankRow(s, k, off, v, Number(at) || 0);
       }
     }
   }
