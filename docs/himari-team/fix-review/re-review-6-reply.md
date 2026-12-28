@@ -64,7 +64,10 @@
 - 装着不良だけのときの「ズレてる？」、5秒・3秒の判定は変えていません。
 - 場所：`ios/Watch/WatchLogic.swift` 65〜77行、`ios/Watch/WatchApp.swift` 368行
 
-- **画面の撮影は未完了（未確認）**：GitHub の Mac（`macos-26-intel`）が空かず、[撮影](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52269409633)が始まっていません。文字のはみ出しなどの見た目は、まだ確かめていません。
+- **画面の確認**：40・44・49mm のシミュレーターで13画面ずつ[撮影](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52269409633)し、文字のはみ出しや重なりはありませんでした。撮影は `afd3777` で行いました（`7cab030` とウォッチの部分は同じ）。実機では未確認です。
+- 下の画像は、各サイズの左が「装着不良＋前回の値」（上段）と「装着不良だけ」（下段）、右が「前回の値だけ」です。名前は架空です。
+
+![ウォッチの前回の値](r6-watch-slip.jpg)
 
 ## 試験の結果
 
