@@ -210,12 +210,13 @@ struct TeamView: View {
             }
         } else {
             let columns = list.count <= 4 ? 1 : 2
-            VStack(spacing: 3) {
-                if list.contains(where: { $0.stale(now, keep) }) { OldLabel() }
+            let label = list.contains(where: { $0.stale(now, keep) })
+            VStack(spacing: label ? 2 : 3) {
+                if label { OldLabel() }
                 ForEach(Array(stride(from: 0, to: list.count, by: columns)), id: \.self) { i in
                     HStack(spacing: 3) {
                         ForEach(i..<(i + columns), id: \.self) { n in
-                            if n < list.count { SmallCard(person: list[n], now: now, keep: keep, wide: columns == 1) }
+                            if n < list.count { SmallCard(person: list[n], now: now, keep: keep, wide: columns == 1, tight: label) }
                             else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }   // 奇数のときの空き
                         }
                     }
@@ -237,6 +238,7 @@ struct TeamView: View {
 struct OldLabel: View {
     var body: some View {
         Text("灰色の数字は前回の値").font(.system(size: 10, weight: .bold)).foregroundColor(.secondary).lineLimit(1).accessibilityHidden(true)
+            .frame(maxWidth: .infinity, alignment: .leading)   // 小さい機種でも右上の時計に重ならないように、左に寄せる
     }
 }
 
@@ -247,25 +249,26 @@ struct SmallCard: View {
     let keep: Bool
     let wide: Bool   // true：名前と数字を横にならべる
     var small = false   // カウンターの上に出すとき
+    var tight = false   // 説明の1行を入れるので、少し低くする
 
     var body: some View {
         let bpm = person.live(now, keep)
         let old = person.stale(now, keep)
         let size: CGFloat = wide ? 16 : small ? 10 : 12
         // 番号は省略しない。長い名前は、まん中を省略して最後の文字も見せる
-        let name = HStack(spacing: 2) {
+        let name = HStack(spacing: small ? 1 : 2) {
             if person.no > 0 { Text("\(person.no)").font(.system(size: size, weight: .heavy, design: .rounded)).foregroundColor(PersonCard.color(0xb3124a)).fixedSize() }
-            Text(person.name).font(.system(size: size, weight: .bold)).lineLimit(1).truncationMode(.middle)
+            Text(person.name).font(.system(size: size, weight: .bold)).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.75)
         }
         let number = Text(bpm.map(String.init) ?? "--")
-            .font(.system(size: wide ? (small ? 22 : 28) : small ? 18 : 22, weight: .heavy, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
+            .font(.system(size: wide ? (small ? 22 : 28) : small ? 18 : tight ? 19 : 22, weight: .heavy, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
             .opacity(old ? 0.55 : 1)
         Group {
             if wide { HStack { name; Spacer(minLength: 4); number } }
             else { VStack(spacing: -3) { name; number } }
         }
         .foregroundColor(PersonCard.color(0x351927))
-        .padding(.horizontal, wide ? 10 : small ? 2 : 4)
+        .padding(.horizontal, wide ? 10 : small ? 1 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 10).fill(PersonCard.fill(old ? nil : bpm, person.max)))
         .accessibilityElement(children: .ignore)
