@@ -91,7 +91,9 @@ final class CloudStore: NSObject {
                   let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
                   url.deletingLastPathComponent().lastPathComponent == "sessions",
                   let p = Self.parse(name) else { continue }
-            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name])
+            // up：iCloud に送り終わったか（画面側は、送り終わるまで同じ記録の古いファイルを片づけない）
+            let up = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? false
+            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name, "up": up])
         }
         q.enableUpdates()
         onEvent?(["type": "cloud", "state": "ready", "items": items])
