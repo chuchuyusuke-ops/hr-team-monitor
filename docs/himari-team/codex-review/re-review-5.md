@@ -116,13 +116,21 @@
 - **起きること**　加算処理はボタンイベントごとに同期実行されるが、振動も毎回無条件で要求する。[Appleの play(_:) の説明](https://developer.apple.com/documentation/watchkit/wkinterfacedevice/play%28_%3A%29)では、振動中の再要求で前の振動が止まり、次の振動まで最低100 msの遅れが生じる。振動だけで判断すると再タップを誘う。加算そのものの欠落は確認していない。
 - **直し方の案**　加算イベントは間引かず、振動だけ連続要求を抑制する。増えたことを数字の短い強調でも伝え、通常のタップでは1回ごとの振動を維持する。
 
+### B-7　8人表示で長い選手名の末尾が省略され、先頭が同じ選手を区別しにくい
+
+- **重大度　中**。シミュレーター画像で省略を確認。同じ先頭文字の2人を並べた状態と実機は未確認。
+- **場所**　ios/Watch/WatchApp.swift 194–204、231–240、262–275。.github/workflows/watch-shot.yml 31–41。
+- **再現手順**　長い名前を含む8人で心拍ページとラリー上部の4列表示を比べる。追加試験は末尾だけが違う架空名を2人並べる。
+- **起きること**　[撮影結果](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52236180065) の 1-eight.png、1-rallyeight.png などで末尾が「…」になる。小さい方のラリー上部では先頭3文字程度しか残らない例がある。数字が正しくても誰の値か識別しにくい。
+- **直し方の案**　同一画面内で省略後に見分けが付くよう、iPhoneと共通の短い識別番号などを固定表示する。心拍の3桁を維持し、最小画面で識別部分が欠けないことを確認する。
+
 ### B　確認できた範囲と実機での確認順
 
 - **選択と表示**　index.html 3128–3169、WatchLink.swift 25–31、WatchApp.swift 224–243。ブラウザで9台中1〜8番の送信、2番をオフにして9番をオン、全員オフで空配列を確認。Watch側も8人上限。1〜2人は大、3〜4人は縦1列、5〜8人は2列。カウンター上部は別配置。
 - **記録・Bluetooth・小窓・iCloud**　WebViewController.swift 65–79、111–151、163–174、HeartRateManager.swift 212–222、246–250、272–287、WatchLink.swift 44–54。従来の小窓とWatchに並行して通知し、記録には従来のバッファを使う。Watchの要求から記録・クラウドを変更する経路は見当たらない。Bluetooth全体停止と個別切断では該当の最新値を消す。実際の並行動作は未確認。
 - **通信と消費電力**　WatchApp.swift 81–125、WatchLink.swift 67–82。約1秒ごとに問い合わせ、5秒未満は同時問い合わせを抑制。再問い合わせ後の古い返答を棄却。送信時刻から測定の経過秒を引くので往復遅延で古い値を新しく見せにくい。iPhoneが裏でもSwiftが直接応答する設計。Watchの inactive 中は動作可能な間ポーリングを続け、background で送信を止める。[Appleの通信条件](https://developer.apple.com/documentation/watchconnectivity/wcsession/isreachable)のとおり、常に応答できる保証はない。電池への影響量は未確認。
 - **Web・Watchなし**　Webで設定を開きWatch欄が非表示、送信0件。未ペアリングのアプリ相当でも欄は非表示だが、同一名簿で watchSync を2回呼ぶと初回1件はSwiftへ渡る。index.html 3164–3169 の2秒ごとの比較は残る。Watchなしで心拍記録が止まる分岐は見当たらない。
-- **ビルド**　ios/project.yml 7–8、21–22、56–82 と .github/workflows/ios.yml 5–9、testflight.yml 14–35、71–74、214–217、232–246、watch-shot.yml 3–6、21–49 を確認。親アプリへの依存設定、バージョン番号合わせ、Watchからの署名順を確認。[既存の確認ビルド #66](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52236193446) はアーカイブ・書き出し成功、送信なしのログを確認。[Watch画像 #5](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52236180065) のビルド成功を確認。撮影処理は確認時点で実行中。画像がまだ公開されていないため、最小画面での見切れは未確認。
+- **ビルド**　ios/project.yml 7–8、21–22、56–82 と .github/workflows/ios.yml 5–9、testflight.yml 14–35、71–74、214–217、232–246、watch-shot.yml 3–6、21–49 を確認。親アプリへの依存設定、バージョン番号合わせ、Watchからの署名順を確認。[既存の確認ビルド #66](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52236193446) はアーカイブ・書き出し成功、送信なしのログを確認。[Watch画像 #5](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52236180065) も成功。対象コミットのシミュレーター画像14枚（368×448、422×514、各7枚）を確認。心拍ページ2・8人、ラリー付き1・2・4・8人と未受信。画像内の3桁の心拍、ラリー23、前回18、下部の「−1」「0にする」は判読できた。DEBUGの初期化で18→クリア→復元→クリア→24回加算→1回減算した結果と一致。実際の連打の結果ではない。より小さい機種、4桁、復元ボタン、減光時の見え方はこの14枚では未確認。
 
 **実機で試す順序（すべて未確認）**
 
