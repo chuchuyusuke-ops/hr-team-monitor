@@ -124,6 +124,8 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         case "none": people = []
         case "off": people = []; count = 3   // 全員オフ
         case "oldtwo": people = [a, b].map { var p = $0; p.measuredAt = Date().addingTimeInterval(-60); return p }; hold.until = far
+        case "slip":   // 装着不良と前回の値が重なったとき
+            people = [a, b].map { var p = $0; p.contact = false; return p }; people[0].measuredAt = Date().addingTimeInterval(-60); hold.until = far
         case "four": people = Array(team(a, b, c).prefix(4))
         case "five": people = Array(team(a, b, c).prefix(5))
         case "eight": people = team(a, b, c)
@@ -363,6 +365,7 @@ struct PersonCard: View {
             HStack {
                 Text(person.name).font(.system(size: 15, weight: .bold)).lineLimit(1)
                 Spacer(minLength: 4)
+                if person.slipped(now, keep) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)) }
                 Text(note.isEmpty ? share.map { "\(Int(($0 * 100).rounded()))%" } ?? "" : note)
                     .font(.system(size: 13, weight: .bold)).lineLimit(1).fixedSize()
             }

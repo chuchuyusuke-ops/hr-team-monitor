@@ -2,7 +2,7 @@
 name: Watch screenshots
 on:
   push:
-    branches: [claude/apple-watch, claude/fix-review-5]
+    branches: [claude/apple-watch, claude/fix-review-5, claude/fix-review-6]
     paths: ["ios/**", ".github/workflows/watch-shot.yml"]
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           for U in $IDS; do
             n=$((n+1)); echo "DEVICE $n $(xcrun simctl list devices | grep "$U")"; xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
             xcrun simctl install "$U" "$APP"
-            for k in two swapped oldtwo eight old off rallytwo rallyeight rallyold rallyzero rallymax rallyoff; do
+            for k in two swapped oldtwo slip eight old off rallytwo rallyeight rallyold rallyzero rallymax rallyoff; do
               xcrun simctl terminate "$U" jp.hrteammonitor.app.watchkitapp 2>/dev/null || true
               xcrun simctl launch "$U" jp.hrteammonitor.app.watchkitapp -demo $k; sleep 6
               xcrun simctl io "$U" screenshot "shots/$n-$k.png"

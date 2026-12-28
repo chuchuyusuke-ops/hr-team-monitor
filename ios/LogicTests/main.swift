@@ -44,6 +44,13 @@ ok(p.live(at(5), false) == 168 && p.live(at(5.01), false) == nil, "ふだんは5
 ok(p.live(at(60), true) == 168 && p.stale(at(60), true) && !p.stale(at(3), true), "残すときは前回の値と分かる")
 ok(p.spoken(at(1), false) == "さくら、心拍 168" && p.spoken(at(60), true) == "さくら、前回の心拍 168" && p.spoken(at(60), false) == "さくら、信号待ち", "読み上げ")
 ok(p.note(at(60), true) == "前回の値", "1〜2人の表示の説明")
+// L1：装着不良と前回の値が重なったとき
+var slip = p; slip.contact = false
+ok(slip.note(at(1), false) == "ズレてる？" && !slip.slipped(at(1), false) && slip.spoken(at(1), false) == "さくら、心拍 168", "装着不良だけ：これまでどおり「ズレてる？」")
+ok(slip.note(at(5), true) == "ズレてる？" && slip.note(at(5.01), true) == "前回の値" && slip.slipped(at(60), true), "装着不良＋前回の値：5秒を過ぎたら「前回の値」と注意の印")
+ok(slip.spoken(at(60), true) == "さくら、前回の心拍 168、ズレてる？", "装着不良＋前回の値：読み上げ")
+ok(slip.note(at(60), false) == "ズレてる？" && slip.live(at(60), false) == nil && !slip.slipped(at(60), false), "残さなくなったら、数字は出さず「ズレてる？」")
+ok(!p.slipped(at(60), true), "装着できていれば印は出さない")
 var cut = p; cut.state = "reconnecting"; ok(cut.live(at(1), true) == nil, "切れたと分かっている人は、残さない")
 
 // B-3・B-4：ラリー

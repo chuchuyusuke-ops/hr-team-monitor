@@ -64,12 +64,15 @@ struct Person: Equatable {
     /// 読み上げ：古い値は「いまの心拍」と言わない
     func spoken(_ now: Date, _ keep: Bool) -> String {
         guard let v = live(now, keep) else { return "\(name)、\(note(now, keep))" }
-        return old(now) ? "\(name)、前回の心拍 \(v)" : "\(name)、心拍 \(v)"
+        return old(now) ? "\(name)、前回の心拍 \(v)\(slipped(now, keep) ? "、ズレてる？" : "")" : "\(name)、心拍 \(v)"
     }
     func note(_ now: Date, _ keep: Bool) -> String {
         if state == "reconnecting" { return "つなぎ直し中" }
         if state != "connected" { return "接続中…" }
+        if stale(now, keep) { return "前回の値" }   // 古い数字だと分かることを先にする（装着の注意は slipped で印を添える）
         if contact == false { return "ズレてる？" }
-        return live(now, keep) == nil ? "信号待ち" : old(now) ? "前回の値" : ""
+        return live(now, keep) == nil ? "信号待ち" : ""
     }
+    /// 前回の値を出していて、そのとき心拍計がずれていた：「前回の値」に注意の印を添える
+    func slipped(_ now: Date, _ keep: Bool) -> Bool { contact == false && stale(now, keep) }
 }
