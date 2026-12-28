@@ -9,7 +9,11 @@ struct PikoheartWatchApp: App {
     var body: some Scene {
         WindowGroup {
             TeamView(phone: phone)
-                .onChange(of: phase) { phone.active = $0 == .active }
+                .onChange(of: phase) {
+                    // 手首を下げて画面が暗くなっている間（.inactive）も、動ける間は聞き続ける
+                    phone.active = $0 != .background
+                    if $0 == .active { phone.keepUntil = max(phone.keepUntil, Date().addingTimeInterval(3)) }
+                }
         }
     }
 }
@@ -22,16 +26,20 @@ struct Person: Equatable {
     var contact: Bool?
     var measuredAt: Date?   // ウォッチの時計で、いつ測った心拍か
 
+    /// 5秒より前に測った心拍か
+    func old(_ now: Date) -> Bool { measuredAt.map { now.timeIntervalSince($0) > 5 } ?? true }
+
     /// いま出してよい心拍（5秒より前のもの・切れているときは出さない。iPhone の画面と同じ決まり）
-    func live(_ now: Date) -> Int? {
-        guard state == "connected", bpm > 0, let at = measuredAt, now.timeIntervalSince(at) <= 5 else { return nil }
+    /// keep：手首を下げている間は、5秒を過ぎても最後の数字を残す（古い数字はうすく出す）
+    func live(_ now: Date, _ keep: Bool) -> Int? {
+        guard state == "connected", bpm > 0, measuredAt != nil, keep || !old(now) else { return nil }
         return bpm
     }
-    func note(_ now: Date) -> String {
+    func note(_ now: Date, _ keep: Bool) -> String {
         if state == "reconnecting" { return "つなぎ直し中" }
         if state != "connected" { return "接続中…" }
         if contact == false { return "ズレてる？" }
-        return live(now) == nil ? "信号待ち" : ""
+        return live(now, keep) == nil ? "信号待ち" : ""
     }
 }
 
@@ -41,6 +49,7 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     @Published var lastReply: Date?
     @Published var reachable = false
     var active = false { didSet { if active { ask() } } }
+    var keepUntil = Date.distantPast   // 手首を上げた直後：新しい心拍が届くまでの間も、最後の数字を残す
     private var askedAt: Date?
     private var timer: Timer?
 
@@ -75,7 +84,7 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     private func take(_ reply: [String: Any], sent: Date) {
-        people = ((reply["people"] as? [[String: Any]]) ?? []).prefix(2).map { d in
+        people = ((reply["people"] as? [[String: Any]]) ?? []).prefix(8).map { d in
             // 送った時刻から数える：返事が遅れても、古い心拍を新しく見せない
             let age = (d["age"] as? NSNumber)?.doubleValue
             return Person(name: d["name"] as? String ?? "名無し", bpm: (d["bpm"] as? NSNumber)?.intValue ?? 0,
@@ -91,6 +100,13 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
 
     #if DEBUG
     /// 画面の確認用（配布版には入らない）
+    private func team(_ a: Person, _ b: Person, _ c: Person) -> [Person] {
+        let more = [("あおい", 183), ("ゆい", 151), ("りん", 98), ("めい", 72), ("はるか", 140)].map { n, v in
+            Person(name: n, bpm: v, max: 190, state: "connected", contact: true, measuredAt: a.measuredAt)
+        }
+        return [a, b, c] + more
+    }
+
     private func demo(_ kind: String) {
         let far = Date().addingTimeInterval(3600)
         let a = Person(name: "さくら", bpm: 168, max: 190, state: "connected", contact: true, measuredAt: far)
@@ -100,6 +116,12 @@ final class PhoneLink: NSObject, ObservableObject, WCSessionDelegate {
         case "one": people = [a]
         case "lost": people = [a, c]
         case "none": people = []
+        case "four": people = Array(team(a, b, c).prefix(4))
+        case "five": people = Array(team(a, b, c).prefix(5))
+        case "eight": people = team(a, b, c)
+        case "old":   // 手首を下げている間の見え方
+            people = team(a, b, c).map { var p = $0; if p.bpm > 0 { p.measuredAt = Date().addingTimeInterval(-60) }; return p }
+            keepUntil = far
         case "nophone": return
         default: people = [a, b]
         }
@@ -114,21 +136,35 @@ struct TeamView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let fresh = phone.lastReply.map { context.date.timeIntervalSince($0) <= 8 } ?? false
-            if dimmed {
-                // 手首を下げている間は更新が止まるので、古い数字を見せない
-                message("heart.fill", "手首を上げると\n心拍が出ます")
-            } else if !fresh {
+            let keep = dimmed || context.date < phone.keepUntil
+            let fresh = phone.lastReply.map { keep || context.date.timeIntervalSince($0) <= 8 } ?? false
+            if !fresh {
                 message("iphone", phone.reachable ? "iPhoneに\n聞いています…" : "iPhoneの\nぴこは～とを\n開いてください")
             } else if phone.people.isEmpty {
                 message("heart.fill", "iPhoneで\n心拍計を\nつないでください")
             } else {
-                VStack(spacing: 4) {
-                    ForEach(Array(phone.people.enumerated()), id: \.offset) { _, p in
-                        PersonCard(person: p, now: context.date, big: phone.people.count == 1)
+                team(phone.people, context.date, keep).padding(.horizontal, 2)
+            }
+        }
+    }
+
+    /// 1〜2人：大きなカード。3〜4人：1人1行。5〜8人：2列（3人以上は名前と心拍数だけ）
+    @ViewBuilder private func team(_ list: [Person], _ now: Date, _ keep: Bool) -> some View {
+        if list.count <= 2 {
+            VStack(spacing: 4) {
+                ForEach(Array(list.enumerated()), id: \.offset) { _, p in PersonCard(person: p, now: now, keep: keep, big: list.count == 1) }
+            }
+        } else {
+            let columns = list.count <= 4 ? 1 : 2
+            VStack(spacing: 3) {
+                ForEach(Array(stride(from: 0, to: list.count, by: columns)), id: \.self) { i in
+                    HStack(spacing: 3) {
+                        ForEach(i..<(i + columns), id: \.self) { n in
+                            if n < list.count { SmallCard(person: list[n], now: now, keep: keep, wide: columns == 1) }
+                            else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }   // 奇数のときの空き
+                        }
                     }
                 }
-                .padding(.horizontal, 2)
             }
         }
     }
@@ -142,24 +178,56 @@ struct TeamView: View {
     }
 }
 
+/// 名前と心拍数だけの小さなカード（背景はゾーンの色）
+struct SmallCard: View {
+    let person: Person
+    let now: Date
+    let keep: Bool
+    let wide: Bool   // true：名前と数字を横にならべる
+
+    var body: some View {
+        let bpm = person.live(now, keep)
+        let name = Text(person.name).font(.system(size: wide ? 16 : 12, weight: .bold)).lineLimit(1)
+        let number = Text(bpm.map(String.init) ?? "--")
+            .font(.system(size: wide ? 28 : 22, weight: .heavy, design: .rounded)).monospacedDigit().lineLimit(1).fixedSize()
+            .opacity(bpm != nil && person.old(now) ? 0.55 : 1)
+        Group {
+            if wide { HStack { name; Spacer(minLength: 4); number } }
+            else { VStack(spacing: -3) { name; number } }
+        }
+        .foregroundColor(PersonCard.color(0x351927))
+        .padding(.horizontal, wide ? 10 : 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 10).fill(PersonCard.fill(bpm, person.max)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(bpm.map { "\(person.name)、心拍 \($0)" } ?? "\(person.name)、\(person.note(now, keep))")
+    }
+}
+
 struct PersonCard: View {
     let person: Person
     let now: Date
+    let keep: Bool
     let big: Bool
 
     // ゾーンの色は iPhone の画面・小窓と同じ
     private static let colors: [UInt32] = [0xffffff, 0x74bdf5, 0x6ad6a3, 0xffd84a, 0xffa766, 0xff7ba3]
-    private static func color(_ hex: UInt32) -> Color {
+    static func color(_ hex: UInt32) -> Color {
         Color(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
     }
     private static func zone(_ share: Double) -> Int {
         share >= 0.9 ? 5 : share >= 0.8 ? 4 : share >= 0.7 ? 3 : share >= 0.6 ? 2 : share >= 0.5 ? 1 : 0
     }
 
+    /// 背景：ゾーンの色。心拍が出せないときは灰色
+    static func fill(_ bpm: Int?, _ max: Double) -> Color {
+        color(bpm.map { colors[zone(Double($0) / max)] } ?? 0xe6dfe3)
+    }
+
     var body: some View {
-        let bpm = person.live(now)
+        let bpm = person.live(now, keep)
         let share = bpm.map { Double($0) / person.max }
-        let note = person.note(now)
+        let note = person.note(now, keep)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(person.name).font(.system(size: 15, weight: .bold)).lineLimit(1)
@@ -172,6 +240,7 @@ struct PersonCard: View {
                 Text(bpm.map(String.init) ?? "--")
                     .font(.system(size: big ? 76 : 48, weight: .heavy, design: .rounded)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.5)
+                    .opacity(bpm != nil && person.old(now) ? 0.55 : 1)
                 Text("bpm").font(.system(size: 13, weight: .bold))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -179,7 +248,7 @@ struct PersonCard: View {
         .foregroundColor(Self.color(0x351927))
         .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Self.color(bpm == nil ? 0xe6dfe3 : Self.colors[Self.zone(share ?? 0)])))
+        .background(RoundedRectangle(cornerRadius: 14).fill(Self.fill(bpm, person.max)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(bpm.map { "\(person.name)、心拍 \($0)" } ?? "\(person.name)、\(note)")
     }

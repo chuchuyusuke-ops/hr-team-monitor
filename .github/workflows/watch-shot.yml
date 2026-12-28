@@ -35,7 +35,7 @@ jobs:
           for U in $IDS; do
             n=$((n+1)); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
             xcrun simctl install "$U" "$APP"
-            for k in two one lost none nophone; do
+            for k in two one lost four five eight old none nophone; do
               xcrun simctl terminate "$U" jp.hrteammonitor.app.watchkitapp 2>/dev/null || true
               xcrun simctl launch "$U" jp.hrteammonitor.app.watchkitapp -demo $k; sleep 6
               xcrun simctl io "$U" screenshot "shots/$n-$k.png"

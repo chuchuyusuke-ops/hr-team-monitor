@@ -658,10 +658,9 @@
     <div class="row" style="margin-top:6px"><button type="button" id="pipStartBtn">🪟 いま小窓を出す</button></div>
   </div>
   <div class="cloudBox" id="watchBox" hidden>
-    <div class="cbHead"><span class="mi">⌚</span><span class="cbT">Apple Watchに2人まで表示</span></div>
-    <div class="cbNote">Apple Watchで「ぴこは～と」を開くと、選んだ人の心拍が出ます。心拍計はiPhoneにつないだまま、iPhoneを近くに置いてください。</div>
-    <label for="watch1">1人め</label><select id="watch1"></select>
-    <label for="watch2">2人め</label><select id="watch2"></select>
+    <div class="cbHead"><span class="mi">⌚</span><span class="cbT">Apple Watchに8人まで表示</span></div>
+    <div class="cbNote">Apple Watchで「ぴこは～と」を開くと、選んだ人の名前と心拍数が出ます。心拍計はiPhoneにつないだまま、iPhoneを近くに置いてください。</div>
+    <div id="watchList"></div>
     <div class="cbState" id="watchState" role="status"></div>
   </div>
   <div class="cloudBox" id="proBox" hidden>
@@ -3124,17 +3123,12 @@ if (NATIVE) {
   document.addEventListener("visibilitychange", () => { if (pipOn && document.hidden) pipSync(); });
   if (pipOn) pipSync();
 }
-// ---- Apple Watch に2人まで表示（アプリ版のみ。ウォッチとペアになっているときだけ設定に出す） ----
+// ---- Apple Watch に8人まで表示（アプリ版のみ。ウォッチとペアになっているときだけ設定に出す） ----
 // ここでは「だれを出すか」だけを iPhone 側に渡す。心拍は iPhone 側からウォッチへ直接送る
-const WATCH_KEY = "hrTeamMonitor.watch.v1";
-let watchPick = ["", ""], watchInfo = {}, watchSent = "";   // 空：自動（画面にならんでいる順）
+const WATCH_KEY = "hrTeamMonitor.watchOff.v1", WATCH_MAX = 8;
+let watchOff = new Set(), watchInfo = {}, watchSent = "";   // watchOff：ウォッチに出さないと決めた人（決めていなければ全員）
 const watchable = () => [...athletes.values()].filter((a) => !a.removed && a.device && a.device.native && a.device.id);
-function watchPeople() {
-  const all = watchable(), out = watchPick.map((k) => all.find((a) => k && a.key === k));
-  if (out[1] === out[0]) out[1] = undefined;
-  const rest = all.filter((a) => !out.includes(a));
-  return [0, 1].map((i) => out[i] || rest.shift()).filter(Boolean);
-}
+const watchPeople = () => watchable().filter((a) => !watchOff.has(a.key)).slice(0, WATCH_MAX);   // 画面にならんでいる順
 function watchSync() {
   const list = watchPeople().map((a) => ({ id: String(a.device.id), name: String(profiles[a.key]?.name || "名無し").slice(0, 20), max: maxHrOf(a) }));
   const s = JSON.stringify(list);
@@ -3143,24 +3137,33 @@ function watchSync() {
 }
 function renderWatch() {
   $("watchBox").hidden = !watchInfo.paired;
-  const all = watchable();
-  [1, 2].forEach((n) => {
-    const el = $("watch" + n), k = watchPick[n - 1];
-    el.innerHTML = `<option value="">自動（画面の順）</option>` + all.map((a) => `<option value="${escH(a.key)}">${escH(profiles[a.key]?.name || "名無し")}</option>`).join("");
-    el.value = all.some((a) => a.key === k) ? k : "";
-  });
+  const all = watchable(), on = watchPeople(), box = $("watchList"), over = all.filter((a) => !watchOff.has(a.key)).length - on.length;
+  box.innerHTML = "";
+  for (const a of all) {
+    const name = profiles[a.key]?.name || "名無し", show = on.includes(a);
+    const row = document.createElement("div"), label = document.createElement("span"), b = document.createElement("button");
+    row.className = "cbHead"; row.style.marginTop = "6px";
+    label.className = "cbT"; label.textContent = name;
+    b.type = "button"; b.className = "sw" + (show ? " on" : ""); b.innerHTML = "<span></span>";
+    b.setAttribute("role", "switch"); b.setAttribute("aria-checked", show ? "true" : "false"); b.setAttribute("aria-label", name + "をApple Watchに出す");
+    b.onclick = () => {
+      if (!show && on.length >= WATCH_MAX) { toast(`Apple Watchに出せるのは${WATCH_MAX}人までです。先にだれかをオフにしてください`); return; }
+      if (show) {
+        for (const x of all) if (!on.includes(x)) watchOff.add(x.key);   // オフにした分に、9人め以降が勝手に入らないように
+        watchOff.add(a.key);
+      } else watchOff.delete(a.key);
+      try { localStorage.setItem(WATCH_KEY, JSON.stringify([...watchOff])); } catch {}
+      watchSync(); renderWatch();
+    };
+    row.append(label, b); box.append(row);
+  }
   $("watchState").textContent = !watchInfo.installed ? "Apple Watchにまだアプリが入っていません。iPhoneの「Watch」アプリから「ぴこは～と」を入れてください"
-    : all.length ? "表示する人：" + watchPeople().map((a) => profiles[a.key]?.name || "名無し").join("・") : "心拍計をつなぐと表示できます";
+    : !all.length ? "心拍計をつなぐと表示できます"
+    : `${on.length}人を表示します` + (over > 0 ? `（${WATCH_MAX}人まで。上から順に出ます）` : "");
 }
 if (NATIVE) {
-  try { const v = JSON.parse(localStorage.getItem(WATCH_KEY) || "[]"); if (Array.isArray(v)) watchPick = [0, 1].map((i) => (typeof v[i] === "string" ? v[i] : "")); } catch {}
+  try { const v = JSON.parse(localStorage.getItem(WATCH_KEY) || "[]"); if (Array.isArray(v)) watchOff = new Set(v.filter((k) => typeof k === "string")); } catch {}
   window.__watchState = (ev) => { watchInfo = ev; renderWatch(); };
-  [1, 2].forEach((n) => ($("watch" + n).onchange = (e) => {
-    watchPick[n - 1] = e.target.value;
-    if (e.target.value && watchPick[2 - n] === e.target.value) watchPick[2 - n] = "";   // 同じ人を2回は出さない
-    try { localStorage.setItem(WATCH_KEY, JSON.stringify(watchPick)); } catch {}
-    watchSync(); renderWatch();
-  }));
   native({ cmd: "watchState" });
   setInterval(() => { if (!document.hidden) watchSync(); }, 2000);
   document.addEventListener("visibilitychange", () => { if (document.hidden) watchSync(); });

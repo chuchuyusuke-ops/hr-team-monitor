@@ -38,7 +38,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
     private let cloud = CloudStore()   // iCloud で記録を同期（設定でオンにしたときだけ動く）
     private let pip = PipController()  // 小窓（設定でオンにしたときだけ動く）
     private let store = ProStore()     // 有料機能（買い切り）
-    private let watch = WatchLink()    // Apple Watch に2人まで表示
+    private let watch = WatchLink()    // Apple Watch に8人まで表示
     private var awayAt: Double = 0     // 最後に裏へ回った時刻（ミリ秒）
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }

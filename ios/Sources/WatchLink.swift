@@ -1,7 +1,7 @@
 import UIKit
 import WatchConnectivity
 
-/// Apple Watch に、選んだ2人までの心拍を出す。
+/// Apple Watch に、選んだ8人までの心拍を出す。
 /// ウォッチ側が開いている間、1秒ごとに「今の心拍は？」と聞いてくるので、そのたびに最新の値を返す
 /// （iPhone の画面が消えていても、Bluetooth の受信と同じく裏で返事ができる）。記録には関わらない。
 final class WatchLink: NSObject, WCSessionDelegate {
@@ -23,7 +23,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     private static func read(_ list: [[String: Any]]) -> [Person] {
-        list.prefix(2).compactMap { d in
+        list.prefix(8).compactMap { d in
             guard let id = d["id"] as? String, !id.isEmpty else { return nil }
             let mx = (d["max"] as? NSNumber)?.doubleValue ?? 190
             return Person(id: id, name: String((d["name"] as? String ?? "名無し").prefix(20)), max: (60...300).contains(mx) ? mx : 190)

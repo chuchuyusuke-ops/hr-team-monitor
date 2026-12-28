@@ -53,7 +53,7 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
-  # Apple Watch のアプリ：iPhone で受けた心拍を2人まで出す。バージョンは iPhone のアプリと同じにする
+  # Apple Watch のアプリ：iPhone で受けた心拍を8人まで出す。バージョンは iPhone のアプリと同じにする
   HRTeamWatch:
     type: application
     platform: watchOS
