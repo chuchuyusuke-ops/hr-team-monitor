@@ -1974,7 +1974,7 @@ function saveSession(s) {
       stamp(cur ? verOf(cur) : 0);
       return s;
     });
-    if (copy) { keepCopy(copy); }
+    if (copy) keepCopy(copy);
     cloudPush(s);
   });
 }
@@ -2079,7 +2079,7 @@ function addRows(r, x) {
   // 確定版（2）と未確定版（0）なら、確定版が正しい。それ以外の食い違いは決められない
   const doubt = (clash || hid) && !(Math.max(a, b) === 2 && Math.min(a, b) === 0);
   r.t = rows.map(([off]) => off); r.hr = hr; r.people = people;
-  if (b > a && !r.pullTo) { delete r.lost; if (x.stopped) r.stopped = x.stopped; changed = true; }
+  if (b > a && !r.pullTo) { delete r.lost; if (x.stopped) r.stopped = x.stopped; else delete r.stopped; changed = true; }   // 確かさの印も、確かなほうに合わせる
   const end = endOf(r, Math.max(r.end, x.end) || r.end);
   if (end > r.end) { r.end = end; changed = true; }
   return { changed, doubt, win: a === b ? win : a > b ? r : x };
@@ -2253,7 +2253,7 @@ async function cloudReceive(name, json) {
         const more = res.changed || lacks;
         if (more) r.updatedAt = verOf(r) + 1;
         if (more || newer) await db.put(r);
-        if (copy) { keepCopy(copy); }
+        if (copy) keepCopy(copy);
         if (more) cloudPush(r);
         if (lost && !copy) cloud.keep.add(name); else cloud.had.set(name, [hrRank(r), hrCount(r)]);
         if (!more && (same || newer)) cloud.same.add(name);

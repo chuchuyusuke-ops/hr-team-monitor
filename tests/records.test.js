@@ -154,6 +154,11 @@ test("【N2】取り込み待ちの間に古い168の版が届いても、控え
   await reload(p); await p.evaluate(() => { G.hold = true; }); await p.evaluate((s) => file(s), stale()); await cloudOn(p); await run(p, 40000); await p.evaluate(() => { G.hold = false; }); await run(p, 40000); await sync(p, 5);
   const [s] = await db(p); isGood(s); yes(!s.pullTo, "確定していない"); });
 
+test("【N2】控えがなくなった取り込み待ちの記録に、前の版の完全な記録が届く → 心拍がそろい、確定の印は付けない", async (b, u) => {
+  const p = await boot(b, u, { db: [rec({ A: [90, 91] }, { pullTo: ID + 62200 })] }); await p.evaluate(([id]) => localStorage.setItem("hrTeamMonitor.pulls.v1", JSON.stringify([{ id, start: id, to: id + 62200, whole: false, tail: 0 }])), [ID]);
+  await p.evaluate((s) => file(s), { ...full, stopped: undefined, memo: "メモ", updatedAt: ID + 70000 }); await p.evaluate(() => { localStorage.setItem("hrTeamMonitor.cloud.v1", "on"); G.hold = true; }); await reload(p); await run(p, 500); await sync(p, 2);
+  await p.evaluate(() => { G.hold = false; answer(); }); await run(p, 500); await sync(p, 5); const [s] = await db(p); eq(col(s), up(63), "心拍"); eq([!!s.lost, !!s.pullTo, "stopped" in s, s.memo], [false, false, false, "メモ"], "印とメモ"); });
+
 // ---- N3：メモ保存の直前の読み込みに失敗 ----
 async function n3(b, base) {   // 画面は2行の古い内容、保存先は63行
   const p = await boot(b, base, { db: [{ ...two, hr: { "ble:A": [90, 91] }, memo: "前のメモ" }] }); await cloudOn(p); await open(p);
