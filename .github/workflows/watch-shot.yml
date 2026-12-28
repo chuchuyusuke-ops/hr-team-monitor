@@ -10,7 +10,7 @@ concurrency: { group: watch-shot, cancel-in-progress: true }
 jobs:
   shot:
     runs-on: macos-26-intel   # シミュレーターを使うため（署名やキーは使わない）
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Logic tests
@@ -33,11 +33,11 @@ jobs:
           IDS=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=[x for k,v in json.load(sys.stdin)['devices'].items() if 'watchOS' in k for x in v]
-          s=([x for x in d if '40mm' in x['name']] or [x for x in d if 'SE' in x['name']])[:1]+[x for x in d if 'Series' in x['name'] or 'Ultra' in x['name']][-1:]
+          s=[x for x in d if '40mm' in x['name']][:1]+[x for x in d if '44mm' in x['name']][:1]+[x for x in d if 'Series' in x['name'] or 'Ultra' in x['name']][-1:]
           print(' '.join(x['udid'] for x in s))")
           n=0
           for U in $IDS; do
-            n=$((n+1)); xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
+            n=$((n+1)); echo "DEVICE $n $(xcrun simctl list devices | grep "$U")"; xcrun simctl boot "$U"; xcrun simctl bootstatus "$U" -b >/dev/null
             xcrun simctl install "$U" "$APP"
             for k in two swapped oldtwo eight old off rallytwo rallyeight rallyold rallyzero rallymax rallyoff; do
               xcrun simctl terminate "$U" jp.hrteammonitor.app.watchkitapp 2>/dev/null || true
