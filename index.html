@@ -1088,6 +1088,7 @@ function removeSession(id, known, tellCloud) {
     try { await db.del(id); }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
     if (e) { e.r.gone = true; dropPull(e.r); }
+    if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null);
     for (const set of [cloud.had, cloud.same]) for (const n of set) if (n.startsWith(id + "__")) set.delete(n);
     if (tellCloud) cloudForget(id);
@@ -1134,17 +1135,19 @@ async function loadPulls() {
       // 確定して保存してある（stopped：確定したときに、心拍と同じ保存で書いた停止時刻）ときだけ、控えを片づける。
       // 終了時刻は秒に丸めてあり、途中保存でも停止時刻をこえることがあるので、判断に使わない
       if (s && s.stopped === to) { pulled.add(id); native({ cmd: "recDone", id: start }); continue; }
-      // 停止したときの保存に失敗していた：途中まで（なければ空）の記録に、iPhone 側の控えを入れ直す
+      // 停止したときの保存に失敗していた：途中まで（なければ空）の記録に、iPhone 側の控えを全部入れ直す（whole・tail は使わない）
       addPull({ ...(s || { id, start, t: [], hr: {}, people: {} }), end: to, pullTo: to }, { blank: !s });
-    } else if (s) {
-      const list = (x) => (Array.isArray(x) ? x.filter(isObj) : []);   // 前の版の待機情報にはない
-      addPull(s, { whole: n.whole === true, tail: Number(n.tail) || 0, recent: list(n.recent) });
-      if (pulls.get(id)?.r === s) for (const x of Array.isArray(n.redo) ? n.redo : []) if (Array.isArray(x)) {   // 空欄に戻したあと、保存できないまま閉じられた行
-        const [k, off, v, at] = x, i = s.t.lastIndexOf(off);
-        // 空欄のまま保存できていた場合も、控えから入れ直せるように覚え直す
-        if (i >= 0 && s.hr[k]?.[i] == null) { const e = pulls.get(id); (e.redo = e.redo || []).push([k, off, v, Number(at) || 0]); }
-        else if (i >= 0) blankRow(s, k, off, v, Number(at) || 0);
-      }
+    } else if (s) addPull(s, { whole: n.whole === true, tail: Number(n.tail) || 0 });
+    const e = pulls.get(id);
+    if (!e || !(to > 0)) continue;
+    // どちらの場合も、直前の行に使った心拍（recent）と空欄に戻した行（redo）を引きつぐ。途中保存の行にも、切れる前の心拍が入ったままのことがある
+    const list = (x) => (Array.isArray(x) ? x : []);   // 前の版の待機情報にはない
+    e.recent = list(n.recent).filter(isObj);
+    for (const x of list(n.redo)) if (Array.isArray(x)) {
+      const [k, off, v, at] = x, i = e.r.t.lastIndexOf(off);
+      // 空欄のまま保存できていた・行がまだない場合も、控えから入れ直せるように覚え直す
+      if (i < 0 || e.r.hr[k]?.[i] == null) (e.redo = e.redo || []).push([k, off, v, Number(at) || 0]);
+      else blankRow(e.r, k, off, v, Number(at) || 0);
     }
   }
   notePulls();
@@ -2034,7 +2037,7 @@ function takeRemote(r, s) {
   if (memoView && memoView.id === r.id) memoView.refresh();
 }
 function cloudPush(s) {
-  if (!cloud.on || cloud.state !== "ready" || !s || s.pullTo || (recording && recording.id === s.id)) return;
+  if (!cloud.on || cloud.state !== "ready" || !s || s.pullTo || unread.has(s.id) || (recording && recording.id === s.id)) return;
   native({ cmd: "cloudPut", id: String(s.id), t: String(verOf(s)), json: JSON.stringify(s) });
 }
 function readCloudDels() { try { const o = JSON.parse(localStorage.getItem(CLOUD_DEL_KEY) || "{}"); return isObj(o) ? o : {}; } catch { return {}; } }
@@ -2520,6 +2523,7 @@ async function exportBackup() {
   try { list = await allSessions(); } catch { toast("記録を読み込めませんでした。もう一度お試しください"); return; }
   if (recording) list = list.filter((x) => x.id !== recording.id);
   if (!list.length) { toast("まだ記録がありません"); return; }
+  list = list.map((x) => (unread.has(x.id) ? { ...x, lost: true } : x));   // まだ確定していない途中保存
   const text = JSON.stringify({ app: "hr-team-monitor", version: 1, exported: Date.now(), sessions: list });
   const d = new Date();
   const fname = `practice_backup_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.json`;
