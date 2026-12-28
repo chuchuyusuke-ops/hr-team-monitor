@@ -1088,6 +1088,7 @@ function removeSession(id, known, tellCloud) {
     try { await db.del(id); }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
     if (e) { e.r.gone = true; dropPull(e.r); }
+    edits.delete(id); setDraft(id, null);
     for (const set of [cloud.had, cloud.same]) for (const n of set) if (n.startsWith(id + "__")) set.delete(n);
     if (tellCloud) cloudForget(id);
     return true;
@@ -1156,9 +1157,14 @@ async function allSessions() {
     if (NATIVE && s.pullTo && pulled.has(s.id)) s = await db.get(s.id);   // 読んでいる間に取り込みが終わった：読み直す
     if (!s) continue;
     if (NATIVE) addPull(s);
+    const f = edits.get(s.id)?.fail;
+    if (f && !pulls.has(s.id)) {   // まだ保存できていない入力がある：それも合わせて見せる
+      const shown = { ...f, t: [...(f.t || [])], hr: { ...f.hr }, people: { ...f.people } }; addRows(shown, s); if (!edits.get(s.id).photos) shown.photos = s.photos || []; s = shown;
+    }
     out.push(pulls.get(s.id)?.r || s);
   }
   const have = new Set(out.map((s) => s.id));
+  for (const [id, m] of edits) if (m.fail && !have.has(id) && !pulls.has(id) && !m.fail.gone) { have.add(id); out.push(m.fail); }
   for (const e of pulls.values()) if (!have.has(e.r.id) && !e.gone) out.push(e.r);   // まだ保存できていない記録も見せる
   return out;
 }
@@ -1890,6 +1896,14 @@ const db = (() => {
   };
   return {
     put: (s) => tx("readwrite", (st) => st.put(s)),
+    // いまの内容を読んで、直して、書く。1つのトランザクションで行うので、読めなければ何も書かずに失敗する（「読めない」を「記録がない」と取り違えない）。
+    // fn は書く内容を返す（何も返さなければ書かない）。渡されるのは、記録がなければ undefined
+    update: async (id, fn) => {
+      let err = null;
+      try {
+        await tx("readwrite", (st) => { const g = st.get(id); g.onsuccess = () => { try { const v = fn(g.result); if (v) st.put(v); } catch (e) { err = e; st.transaction.abort(); } }; });
+      } catch (e) { throw err || e; }
+    },
     del: (id) => tx("readwrite", (st) => st.delete(id)),
     get: (id) => tx("readonly", (st) => st.get(id)),
     all: () => tx("readonly", (st) => st.getAll()),
@@ -1919,20 +1933,70 @@ function noteGone(id, t) {
 }
 const verOf = (s) => Number.isSafeInteger(s.updatedAt) ? s.updatedAt : Number.isSafeInteger(s.end) ? s.end : s.id;
 function touch(s) { s.updatedAt = Math.max(Date.now(), (Number.isSafeInteger(s.updatedAt) ? s.updatedAt : 0) + 1); }
-// 記録を保存して、同期がオンなら iCloud にも送る
+// 記録を保存して、同期がオンなら iCloud にも送る。保存先を読めない・書けないときは、保存も送信もせずに失敗する
 function saveSession(s) {
   return serial(s.id, async () => {
     if (s.gone) return;
-    if (NATIVE && !pulls.has(s.id)) {   // 画面を開いたあとに iCloud などから足された心拍を、古い控えで消さない
-      const cur = await db.get(s.id).catch(() => null);
-      if (cur && cur !== s) { addRows(s, cur); if (s.lost && !cur.lost && !cur.pullTo) delete s.lost; s.updatedAt = Math.max(verOf(s), verOf(cur)); }
-    }
-    touch(s); s.updatedAt = Math.max(s.updatedAt, goneAt(s.id) + 1);
-    await db.put(s); cloudPush(s, true);
+    const e = pulls.get(s.id), mine = edits.get(s.id);
+    if (e && e.r !== s) { e.r.memo = s.memo || ""; e.r.photos = s.photos || []; s = e.r; }   // 開いたあとで取り込み待ちになった：待っているほうに書く
+    const stamp = (v) => { s.updatedAt = Math.max(verOf(s), v); touch(s); s.updatedAt = Math.max(s.updatedAt, goneAt(s.id) + 1); };
+    if (e) { stamp(0); await db.put(s); return; }
+    await db.update(s.id, (cur) => {
+      if (cur && cur !== s) {   // 画面を開いたあとに iCloud などから足された心拍・写真を、古い控えで消さない
+        addRows(s, cur); if (s.lost && !cur.lost && !cur.pullTo) delete s.lost;
+        if (mine && !mine.photos) s.photos = cur.photos || [];
+      }
+      stamp(cur ? verOf(cur) : 0);
+      return s;
+    });
+    cloudPush(s);
   });
 }
-// 画面で書いていて、まだ保存していない入力（記録の番号 → { photos：写真も直したか }）。保存できるまで、ほかの端末の内容で上書きしない
+// 画面で書いていて、まだ保存していない入力（記録の番号 → { photos：写真も直したか, fail：保存に失敗した記録 }）。保存できるまで、ほかの端末の内容で上書きしない
 const edits = new Map();
+// 保存に失敗した入力：画面を移っても持っておき、保存できるまでやり直す。メモの文字は、アプリを閉じても残るように別の場所にも書いておく
+const DRAFT_KEY = "hrTeamMonitor.memoDrafts.v1";
+function readDrafts() { try { const o = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } }
+function setDraft(id, d) {
+  const o = readDrafts();
+  if (!d && !(id in o)) return;
+  if (d) o[id] = d; else delete o[id];
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(o)); } catch {}
+}
+function saveFailed(s) {
+  const m = edits.get(s.id) || { photos: false };
+  m.fail = s; edits.set(s.id, m);
+  setDraft(s.id, { memo: s.memo || "", at: Math.max(Date.now(), verOf(s)), ...(s.memoOnly ? { start: s.start } : {}) });
+}
+const editDone = (id, m) => { if (edits.get(id) === m) { edits.delete(id); setDraft(id, null); return true; } return false; };   // 保存中に続きを書いていたら、その分はまだ
+let retrying = false;
+async function retryEdits() {
+  if (retrying) return;
+  retrying = true;
+  try {
+    for (const [id, m] of [...edits]) {
+      if (!m.fail) continue;
+      try { await saveSession(m.fail); } catch { continue; }
+      if (!editDone(id, m)) continue;
+      if (openSid === id && reviewMode === "session" && $("memoSaved")) $("memoSaved").textContent = "保存しました ✓";
+      if (cloud.later) { cloud.later = false; cloudStart(); }
+    }
+  } finally { retrying = false; }
+}
+setInterval(retryEdits, 5000);
+// 前回、保存できないまま閉じられたメモ。そのあとで直された記録には入れない
+async function loadDrafts() {
+  for (const [key, d] of Object.entries(readDrafts())) {
+    const id = Number(key);
+    if (!Number.isSafeInteger(id) || !d || typeof d.memo !== "string" || edits.has(id)) continue;
+    let s = pulls.get(id)?.r;
+    try { s = s || await db.get(id); } catch { setTimeout(loadDrafts, 5000); return; }   // 今は読めない：あとでもう一度
+    if (!s && Number.isFinite(d.start)) s = { id, start: d.start, end: d.start, t: [], hr: {}, people: {}, memoOnly: true, photos: [], updatedAt: id };
+    if (!s || d.at < verOf(s) || goneAt(id) >= d.at) { setDraft(id, null); continue; }
+    s.memo = d.memo; edits.set(id, { photos: false, fail: s });
+  }
+  retryEdits();
+}
 let memoView = null;   // いま開いているメモ欄 { id, refresh }
 const memoBusy = (id) => edits.has(id) || (reviewMode === "session" && openSid === id && !!document.activeElement && document.activeElement.id === "memoText");
 // 同じ記録の、もう一方の控えにだけある心拍を足す（すでに値がある所は変えない）。足したら true
@@ -1969,11 +2033,8 @@ function takeRemote(r, s) {
   }
   if (memoView && memoView.id === r.id) memoView.refresh();
 }
-// own：この端末で人が直した版（更新時刻がほかの端末と重ならない）。中身は手元と同じなので、片づけの前に読み直さなくてよい
-function cloudPush(s, own) {
+function cloudPush(s) {
   if (!cloud.on || cloud.state !== "ready" || !s || s.pullTo || (recording && recording.id === s.id)) return;
-  const name = `${s.id}__${verOf(s)}.json`;
-  if (own) { cloud.had.add(name); cloud.same.add(name); }
   native({ cmd: "cloudPut", id: String(s.id), t: String(verOf(s)), json: JSON.stringify(s) });
 }
 function readCloudDels() { try { const o = JSON.parse(localStorage.getItem(CLOUD_DEL_KEY) || "{}"); return isObj(o) ? o : {}; } catch { return {}; } }
@@ -2238,7 +2299,7 @@ async function toggleRec() {
       return;
     }
     if (tooShort(r, now)) { db.del(r.id).catch(() => {}); recToast("short"); return; }
-    try { await saveSession(r); recToast("saved"); } catch { recToast("error"); }
+    try { await saveSession(r); recToast("saved"); } catch { saveFailed(r); recToast("error"); }   // 失敗しても手元に持っておき、やり直す
   }
 }
 
@@ -2285,8 +2346,8 @@ async function openHistory() {
   $("rvBack").classList.add("hidden");
   $("rvBack").onclick = null;
   const body = $("rvBody");
-  let list = [];
-  try { list = (await allSessions()).sort((x, y) => y.start - x.start); } catch {}
+  let list = [], failed = false;
+  try { list = (await allSessions()).sort((x, y) => y.start - x.start); } catch { failed = true; }
   if (recording) list = list.filter((s) => s.id !== recording.id);
   const tools = `<div class="rvTools"><button class="primary" id="memoNew">＋ 練習メモだけ書く</button>
     <button id="bkOut">💾 バックアップ</button><button id="bkIn">📂 バックアップから戻す</button></div>`;
@@ -2295,6 +2356,11 @@ async function openHistory() {
     $("bkOut").onclick = () => exportBackup();
     $("bkIn").onclick = () => { $("bkInput").value = ""; $("bkInput").click(); };
   };
+  if (failed) {   // 読めないだけで、記録がないわけではない
+    body.innerHTML = tools + `<div class="rvEmpty">記録を読み込めませんでした。<br><button class="primary" id="rvRetry" type="button">もう一度読み込む</button></div>`;
+    bindTools(); $("rvRetry").onclick = openHistory;
+    return;
+  }
   if (!list.length) {
     body.innerHTML = tools + `<div class="rvEmpty"><img class="himari" src="${HIMARI_IMG}" alt=""><br>まだ記録がありません。<br>心拍計をつなぐか、4人のデモを始めると、モニターに「● 記録開始」が表示されます。<br>心拍計なしで「＋ 練習メモだけ書く」もできます。</div>`;
     bindTools();
@@ -2370,9 +2436,9 @@ function bindMemo(s) {
     if (s.memoOnly && !saved && !(s.memo || "").trim() && !s.photos.length) return;
     try {
       await saveSession(s); saved = true; mark("保存しました ✓");
-      if (edits.get(s.id) === mine) edits.delete(s.id);   // 保存中に続きを書いていたら、その分はまだ
+      editDone(s.id, mine);
     }
-    catch (e) { mark("保存できませんでした"); toast("保存に失敗しました：" + (e && e.message || e)); }
+    catch (e) { saveFailed(s); mark("まだ保存できていません"); toast("まだ保存できていません。書いた内容は残っています。アプリを開いたままにすると、自動でやり直します"); }
   };
   const ta = $("memoText");
   const edited = (photos) => edits.set(s.id, { photos: photos || !!edits.get(s.id)?.photos });
@@ -2451,7 +2517,7 @@ function showPhoto(src) {
 
 async function exportBackup() {
   let list = [];
-  try { list = await allSessions(); } catch {}
+  try { list = await allSessions(); } catch { toast("記録を読み込めませんでした。もう一度お試しください"); return; }
   if (recording) list = list.filter((x) => x.id !== recording.id);
   if (!list.length) { toast("まだ記録がありません"); return; }
   const text = JSON.stringify({ app: "hr-team-monitor", version: 1, exported: Date.now(), sessions: list });
@@ -3462,7 +3528,7 @@ $("connHelpClose").onclick = () => $("connHelp").close();
 renderEmpty();
 updateStatusPill(); showRecState(0); openTimer(); showView("vMonitor");
 try { restoreKnownDevices().catch((e) => showErr("前回の心拍計の復元でエラー: " + (e && e.message || e))); } catch (e) { showErr("前回の心拍計の復元でエラー: " + (e && e.message || e)); }
-if (NATIVE) loadPulls().catch((e) => console.warn("loadPulls", e));
+(NATIVE ? loadPulls().catch((e) => console.warn("loadPulls", e)) : Promise.resolve()).then(loadDrafts);
 // 前回、記録中のままページが閉じられた場合も、そこまでの記録は「きろく」に残っている
 setInterval(tick, 1000);
 
