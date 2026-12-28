@@ -1,0 +1,18 @@
+# 心拍記録・iCloud 同期・バックアップの試験（ブラウザだけで動く。配布はしない）
+name: Record tests
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["index.html", "tests/**", ".github/workflows/record-test.yml"]
+permissions:
+  contents: read
+concurrency: { group: "record-test-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: { NODE_PATH: /tmp/pw/node_modules }
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm install playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: node tests/run.js

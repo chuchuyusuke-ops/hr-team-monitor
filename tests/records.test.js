@@ -209,6 +209,30 @@ test("【N4】時計が進んだ端末で直した記録を、この端末で消
 test("【N4】復元の途中に iCloud から新しい版が入ったら、古いバックアップで上書きしない", async (b, u) => {
   const n = { ...full, memo: "新しいメモ", updatedAt: ID + 90000 }, p = await boot(b, u); await cloudOn(p); await p.evaluate((s) => idb([s]), n); await restore(p, [{ ...two, memo: "古い" }]); const [s] = await db(p); eq([s.memo, s.t.length], ["新しいメモ", 63], "内容"); });
 
+// ---- 順番と故障をまぜる：2台で、メモの編集・同期・読み書きの失敗・再起動を順不同に行う（seed を決めた乱数なので、毎回同じ） ----
+for (const seed of [1, 2, 3, 4, 5, 6]) test(`【乱数】2台・順不同・故障・再起動（${seed}）→ 2台とも正しい心拍と同じメモになり、ファイルも1つになる`, async (b, u) => {
+  let x = seed * 7919; const rnd = (n) => (x = (x * 48271) % 2147483647) % n;
+  const truth = up(63), wrong = truth.map((v, i) => (i % 9 === 4 ? truth[i - 1] : v)), a0 = rec({ A: truth }, { ...done, end: ID + 62200, memo: "" }), b0 = rec({ A: wrong.slice(0, 40) }, { lost: true, updatedAt: ID + 70000, memo: "B" });
+  const A = await boot(b, u, { db: [a0] }), B = await boot(b, u, { db: [b0] }), ps = [A, B]; let files = {}; const log = [];
+  const share = async (p) => { await p.evaluate((f) => { G.files = f; }, files); await sync(p, 1); files = await p.evaluate(() => G.files); };
+  const whole = () => Object.values(files).some((j) => j && truth.every((v, i) => JSON.parse(j).hr["ble:A"][i] === v));
+  for (const p of ps) { await p.evaluate(() => document.querySelector("#cloudBtn").click()); await run(p, 60); await share(p); }
+  let memo = 0, sent = whole();
+  for (let i = 0; i < 14; i++) {
+    const w = rnd(2), p = ps[w], act = rnd(5); log.push("AB"[w] + act);
+    await p.clock.runFor(1000 + rnd(3000));
+    if (act === 0) { await p.evaluate(([k, n]) => { fail[k] = n; }, [["get", "put", "getAll"][rnd(3)], 1 + rnd(2)]); await share(p); await p.evaluate(() => { fail = {}; }); }
+    if (act === 1) { await open(p); if (rnd(2)) await p.evaluate(() => { fail.get = 1; }); await type(p, "メモ" + ++memo); if (rnd(2)) await share(p); await blur(p); await run(p, 60); await p.evaluate(() => { fail = {}; }); }
+    if (act === 2) { await p.evaluate((f) => { G.files = f; }, files); await reload(p); files = await p.evaluate(() => G.files); }
+    if (act > 2) await share(p);
+    sent = sent || whole(); if (sent) yes(whole(), `正しい心拍がそろった版が iCloud から消えた（${log.join(" ")}）`);
+    eq(col((await db(A))[0]).slice(0, 63), truth, `A の心拍（${log.join(" ")}）`);
+  }
+  for (const p of ps) await run(p, 12000);
+  for (let i = 0; i < 6; i++) for (const p of ps) await share(p);
+  const [s] = await db(A), [t] = await db(B); eq(col(s), truth, "A の心拍 " + log.join(" ")); eq(col(t), truth, "B の心拍 " + log.join(" ")); eq(s.memo, t.memo, "2台のメモ " + log.join(" ")); eq(Object.keys(files).length, 1, "ファイルの数 " + log.join(" ")); eq([...A.errs, ...B.errs], [], "JSエラー");
+});
+
 // ---- 前の版のデータ ----
 test("【互換】前の版の記録（更新時刻・確定の印・写真なし）を開いてメモを書いても、心拍は変わらない", async (b, u) => {
   const s = { ...full }; delete s.updatedAt; delete s.stopped; s.photos = [PNG]; const p = await boot(b, u, { db: [s] }); await open(p); await type(p, "メモ"); await blur(p); await run(p, 100); const [x] = await db(p); eq(col(x), up(63), "心拍"); eq([x.memo, x.photos, x.end], ["メモ", [PNG], s.end], "メモ・写真・終了"); });
