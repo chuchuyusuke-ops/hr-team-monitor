@@ -1083,7 +1083,8 @@ async function finishPull(e, lost) {
 function removeSession(id, known, tellCloud) {
   return serial(id, async () => {
     const e = pulls.get(id);
-    if (known && !known(e ? e.r : await db.get(id))) return false;
+    const cur = e ? e.r : known || tellCloud ? await db.get(id) : null;
+    if (known && !known(cur)) return false;
     if (e) { e.gone = true; notePulls(); }
     try { await db.del(id); }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
@@ -1091,7 +1092,8 @@ function removeSession(id, known, tellCloud) {
     if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null);
     for (const set of [cloud.had, cloud.same]) for (const n of set) if (n.startsWith(id + "__")) set.delete(n);
-    if (tellCloud) cloudForget(id);
+    if (restored.delete(id)) saveRestored();
+    if (tellCloud) cloudForget(id, cur ? verOf(cur) : 0);
     return true;
   });
 }
@@ -1934,6 +1936,12 @@ function noteGone(id, t) {
   if (keys.length > 1000) for (const k of keys.sort((a, b) => gone[a] - gone[b]).slice(0, keys.length - 1000)) delete gone[k];
   try { localStorage.setItem(CLOUD_GONE_KEY, JSON.stringify(gone)); } catch {}
 }
+// バックアップから、わざわざ戻した記録（まだ一度も iCloud の一覧とくらべていないもの）。
+// 削除の印は戻した記録に向けたものではないので、消した端末の時計が進んでいても、戻したほうを生かす
+const CLOUD_BACK_KEY = "hrTeamMonitor.cloudRestored.v1";
+const restored = new Set();
+if (NATIVE) try { const l = JSON.parse(localStorage.getItem(CLOUD_BACK_KEY) || "[]"); for (const id of Array.isArray(l) ? l : []) if (Number.isSafeInteger(id)) restored.add(id); } catch {}
+function saveRestored() { try { localStorage.setItem(CLOUD_BACK_KEY, JSON.stringify([...restored])); } catch {} }
 const verOf = (s) => Number.isSafeInteger(s.updatedAt) ? s.updatedAt : Number.isSafeInteger(s.end) ? s.end : s.id;
 function touch(s) { s.updatedAt = Math.max(Date.now(), (Number.isSafeInteger(s.updatedAt) ? s.updatedAt : 0) + 1); }
 // 記録を保存して、同期がオンなら iCloud にも送る。保存先を読めない・書けないときは、保存も送信もせずに失敗する
@@ -2043,9 +2051,10 @@ function cloudPush(s) {
 function readCloudDels() { try { const o = JSON.parse(localStorage.getItem(CLOUD_DEL_KEY) || "{}"); return isObj(o) ? o : {}; } catch { return {}; } }
 function writeCloudDels(o) { try { localStorage.setItem(CLOUD_DEL_KEY, JSON.stringify(o)); } catch {} }
 // 記録を消したことを覚えておき、iCloud に「消した印」を置く（つながっていないときは、次につながったときに置く）
-function cloudForget(id) {
+// ver：消した記録の更新時刻。時計が進んだ端末で直した記録でも消えるように、削除の時刻はそれより前にしない
+function cloudForget(id, ver) {
   if (!NATIVE) return;
-  const t = Date.now(), dels = readCloudDels();
+  const t = Math.max(Date.now(), ver || 0), dels = readCloudDels();
   dels[id] = t; writeCloudDels(dels); noteGone(id, t);
   if (cloud.on && cloud.state === "ready") native({ cmd: "cloudDel", id: String(id), t: String(t) });
 }
@@ -2087,6 +2096,7 @@ async function cloudMerge(items) {
     for (const [id, list] of names) for (const f of list) if (f.del) noteGone(id, f.t);   // 先に覚える：取り寄せ中の古い版が、このあと届いても戻らない
     cloud.files = new Map([...best].map(([id, b]) => [id, { best: b, list: names.get(id) }]));
     const want = (f) => { if (!cloud.waiting.has(f.name) && !cloud.bad.has(f.name)) { cloud.waiting.add(f.name); native({ cmd: "cloudGet", name: f.name }); } };
+    const back = new Set(restored);   // 一覧とくらべ終わったら外す
     const local = new Map((await db.all()).map((s) => [s.id, s]));
     for (const e of pulls.values()) local.set(e.r.id, e.r);   // 取り込み待ちの記録は、手元で直しているもの
     // この端末で消した記録：iCloud に「消した印」を置く（消したあとで別の端末が直したものは残す）
@@ -2106,6 +2116,10 @@ async function cloudMerge(items) {
       if (recording && recording.id === id) continue;
       const s = local.get(id), v = s ? verOf(s) : -1;
       if (b.del) {
+        if (s && v <= b.t && back.has(id)) {
+          await saveSession(s).catch(() => back.delete(id));   // 削除の印より新しい版にして送る。保存できなければ、次の確認でもう一度
+          continue;
+        }
         if (s && v <= b.t) {
           // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す
           if (!(await removeSession(id, (x) => x && verOf(x) <= b.t && !edits.has(id)).catch(() => false))) continue;
@@ -2125,6 +2139,7 @@ async function cloudMerge(items) {
       if (old.length) tidyCloud(id);
     }
     for (const [id, s] of local) if (!best.has(id) && !(recording && recording.id === id)) cloudPush(s);
+    if (back.size) { for (const id of back) restored.delete(id); saveRestored(); }
     cloud.lastAt = Date.now();
   } catch (e) { console.warn("cloud merge", e); }
   finally {
@@ -2642,7 +2657,7 @@ async function importBackup(file) {
     data = null;
     const have = new Set(await db.keys());
     if (recording) have.add(recording.id);
-    for (const id of pulls.keys()) have.add(id);
+    for (const id of [...pulls.keys(), ...unread.keys()]) have.add(id);
     for (let i = 0; i < list.length; i++) {
       const x = list[i]; list[i] = null;
       const label = isObj(x) && Number.isFinite(x.start) ? `${i + 1}件目（${fmtDate(x.start)}）` : `${i + 1}件目`;
@@ -2651,9 +2666,16 @@ async function importBackup(file) {
       try { s = sanitizeSession(x, notes); }
       catch (e) { res.bad.push(`${label}：${e instanceof BkError ? e.message : "読み込めませんでした"}`); continue; }
       if (have.has(s.id)) { res.dup++; continue; }     // すでにある記録は上書きしない
-      if (NATIVE && goneAt(s.id) >= verOf(s)) touch(s);   // 消したあとで、わざわざ戻した記録：消した印より新しくする
-      try { await db.put(s); } catch (e) { res.bad.push(`${label}：保存できませんでした（${(e && e.name) || "エラー"}）`); continue; }
-      have.add(s.id); res.ok++;
+      // 消したあとで、わざわざ戻した記録：消した印より新しくする（消した端末の時計が進んでいることもあるので、この端末の時計だけで決めない）
+      if (NATIVE && goneAt(s.id) >= verOf(s)) { touch(s); s.updatedAt = Math.max(s.updatedAt, goneAt(s.id) + 1); }
+      let dup = false;
+      try {   // 戻している間に iCloud などから入った記録も上書きしない
+        await serial(s.id, () => db.update(s.id, (cur) => { if (cur) { dup = true; return null; } return s; }));
+      } catch (e) { res.bad.push(`${label}：保存できませんでした（${(e && e.name) || "エラー"}）`); continue; }
+      have.add(s.id);
+      if (dup) { res.dup++; continue; }
+      if (NATIVE) { restored.add(s.id); saveRestored(); }
+      res.ok++;
       if (notes.length) res.fixed.push(`${label}：${[...new Set(notes)].join("、")}`);
     }
   } catch (e) { res.error = e instanceof BkError ? e.message : "読み込めませんでした（" + ((e && e.message) || e) + "）"; }
