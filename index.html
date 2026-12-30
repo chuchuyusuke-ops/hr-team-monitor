@@ -2630,6 +2630,8 @@ function takeRemote(r, s) {
 }
 // s のメモ・写真を、x のものに入れ替える（心拍だけを合わせるとき）
 const withNote = (s, x) => setNote(putNote(s, x), noteOf(x));
+// iCloud にある name のファイルがこわれていて、手元の s なら読める形で送れる。手元の版も読めない形（長すぎるメモなど）なら、名前を変えて送っても同じなので、送り直してファイルを増やさない
+const broken = (name, s) => { if (!cloud.bad.has(name)) return false; try { sanitizeSession(JSON.parse(JSON.stringify(strip(s))), []); return true; } catch { return false; } };
 const cloudFree = (id) => cloud.on && cloud.state === "ready" && !pulls.has(id) && !unread.has(id) && !(recording && recording.id === id);
 // iCloud に送る。送っただけでは終わりにせず、一覧に出たものを読んで、中身が同じだと確かめるまで cloud.out に残す
 function cloudSend(s) {
@@ -2845,7 +2847,7 @@ function settle(id, ask) {
     const at = live.find((x) => x.name === fileOf(s));
     if (hold && (at || !cloud.out.has(id))) return;   // 人が直した版（送ったのに一覧にない）は、新しい名前が決まっているので送り直してよい
     if (!hold && (!at || verOf(s) < top || cloud.seen.get(at.name).sig !== mine)) {
-      if (at || verOf(s) < top) {   // いちばん新しい版が手元と同じ中身なら、その時刻に合わせるだけ。ちがえば、使われていない名前で送る
+      if (at || verOf(s) < top || broken(fileOf(s), s)) {   // いちばん新しい版が手元と同じ中身なら、その時刻に合わせるだけ。ちがえば（同じ名前のファイルがこわれていて読めないときも）、使われていない名前で送る
         const twin = live.find((x) => x.t === top && cloud.seen.get(x.name)?.sig === mine);
         if (!twin && tooOften(id, mine)) { cloudAgain(); return; }
         s = { ...s }; bump(s, twin ? twin.t : nextVer(s)); await db.put(s);
@@ -2919,7 +2921,11 @@ async function cloudReceive(name, json, at) {
   const m = /^(\d{1,16})__(\d{1,16})\.json$/.exec(name);
   let s;
   try { s = sanitizeSession(JSON.parse(json), []); } catch {}
-  if (!m || !s || s.id !== Number(m[1])) { at.end(); if (at.now) cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）
+  if (!m || !s || s.id !== Number(m[1])) {   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）。残りのファイルだけで、続きを進める
+    at.end(); if (!at.now) return;
+    cloud.bad.add(name); if (m) await settle(Number(m[1]));
+    nextCheck(); return;
+  }
   s.updatedAt = Number(m[2]); delete s.kept;
   let used = false;   // 届いた中身を使い終わったか
   const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
