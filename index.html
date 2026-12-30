@@ -881,7 +881,7 @@ window.__nativeHR = (ev) => {
     case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { at.end(); cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ
     case "cloudWriteFailed":   // 書けなかった（exists：同じ名前で中身の違うファイルがもうある）。元のデータは端末にあるので、確かめてからやり直す
       cloud.seen.delete(ev.name); cloud.sent.delete(ev.name);
-      { const id = Number(String(ev.name).split("__")[0]); if (ev.exists && cloud.ok.has(id)) setOk(id, null); }
+      { const id = Number(String(ev.name).split("__")[0]); if (ev.exists && cloud.ok.has(id)) setOk(id, null); for (const k of resent.keys()) if (String(k).startsWith(id + "|")) resent.delete(k); }   // 書けなかった分は、送った回数に入れない
       if (cloud.on && ev.exists) cloudWant(ev.name);
       cloudAgain(); break;
     case "pip": if (window.__pipSupported) window.__pipSupported(!!ev.supported); break;
@@ -2794,7 +2794,7 @@ async function revive(id) {
 }
 // 同じ中身を送っては、ほかの端末に書き直される、というくり返しの歯止め（ちがう版のアプリは、知らない項目を落として送り直すことがある）：
 // 手元には全部あるので、5回目からは間をあけて送る（1分、2分、4分…最大1日）。中身が変われば、すぐに送る
-const resent = new Map();   // 番号 → { sig：送った中身の印, n：続けて送り直した回数, at：最後に送った時刻 }
+const resent = new Map();   // 番号（元データは、番号と中身の印）→ { sig：送った中身の印, n：続けて送り直した回数, at：最後に送った時刻 }
 function tooOften(id, mine) {
   const r = resent.get(id), now = Date.now();
   if (!r || r.sig !== mine) { resent.set(id, { sig: mine, n: 1, at: now }); return false; }
@@ -2895,6 +2895,8 @@ async function sendKept(s, me, live, mine, hold) {
     if (t <= goneAt(s.id)) { room = false; continue; }   // 前の削除の印と本体の間に、使える時刻が残っていない
     if (used.has(name)) continue;   // まだ読んでいない同じ名前がある：読んで確かめるまで待つ
     used.add(name);
+    // 前の版のアプリは、いちばん新しいファイルのほかを片づけてしまう：送っても片づけられるくり返しなら、間をあける（送って確かめられるまで、手元に残る）
+    if (Date.now() - (cloud.sent.get(name) || 0) < 3000 || tooOften(`${s.id}|${g}`, g)) continue;
     cloudPut(k, t);
   }
   if (left.length === s.kept.length) return { s, ok, room };
