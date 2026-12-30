@@ -2968,7 +2968,8 @@ async function cloudReceive(name, json, at) {
       // 戻した記録を守っている間は、iCloud の版のほうを使わなかったときも、その元データを手元に残す：前の削除の印が届くと、iCloud のファイルは片づけられる
       if (res.lossB && (isBack(cur) || !now())) kept = addKept(kept, s);
       if (kept.length) n.kept = kept;
-      if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur)) await db.put(n);
+      // 手元の中身が変わらなくても、元データを残すことにしたときは保存する（保存を省くと、使わなかった版がどこにも残らない）
+      if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur) || kept.length !== (cur.kept || []).length) await db.put(n);
       if (!later) see({ sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
       if (same) return;
       s = n;
