@@ -2648,6 +2648,7 @@ const REPLY = 120000;
 const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && Date.now() - w.at < REPLY; };
 function cloudWant(name) {
   if (asking(name) || cloud.bad.has(name)) return;
+  if (tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }   // 読むたびに変更の印が変わるなど、いつまでも確かめ終わらないとき：11回目からは間をあける（最大10分）
   const mod = cloud.mods.get(name), reqs = [...(cloud.waiting.get(name)?.reqs || [])].slice(-20);
   cloud.waiting.set(name, { mod, at: Date.now(), reqs: new Map([...reqs, [++reqNo, mod]]) }); native({ cmd: "cloudGet", name, req: reqNo });
   waitFor(REPLY + 5000);
@@ -2793,12 +2794,12 @@ async function revive(id) {
   await settle(id, true);
 }
 // 同じ中身を送っては、ほかの端末に書き直される、というくり返しの歯止め（ちがう版のアプリは、知らない項目を落として送り直すことがある）：
-// 手元には全部あるので、5回目からは間をあけて送る（1分、2分、4分…最大1日）。中身が変われば、すぐに送る
+// 手元には全部あるので、5回目からは間をあけて送る（1分、2分、4分…最大1日）。中身が変われば、すぐに送る。free：はじめに間をあけずにできる回数
 const resent = new Map();   // 番号（元データは、番号と中身の印）→ { sig：送った中身の印, n：続けて送り直した回数, at：最後に送った時刻 }
-function tooOften(id, mine) {
+function tooOften(id, mine, free = 4, max = 864e5) {
   const r = resent.get(id), now = Date.now();
   if (!r || r.sig !== mine) { resent.set(id, { sig: mine, n: 1, at: now }); return false; }
-  if (r.n >= 4 && Math.abs(now - r.at) < Math.min(864e5, 60000 * 2 ** (r.n - 4))) return true;
+  if (r.n >= free && Math.abs(now - r.at) < Math.min(max, 60000 * 2 ** (r.n - free))) return true;
   r.n++; r.at = now;
   return false;
 }
@@ -2912,7 +2913,7 @@ async function cloudReceive(name, json, at) {
   try { s = sanitizeSession(JSON.parse(json), []); } catch {}
   if (!m || !s || s.id !== Number(m[1])) { at.end(); if (at.now) cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）
   s.updatedAt = Number(m[2]); delete s.kept;
-  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
+  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { if (now()) { cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); resent.delete("get|" + name); } };
   await serial(id, async () => {
     at.end();
     if (!cloud.on || (recording && recording.id === id) || unread.has(id)) return;
