@@ -93,7 +93,10 @@ final class CloudStore: NSObject {
                   let p = Self.parse(name) else { continue }
             // up：iCloud に送り終わったか（画面側は、送り終わるまで同じ記録の古いファイルを片づけない）
             let up = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? false
-            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name, "up": up])
+            // mod：中身の変更時刻と大きさ。同じ名前のまま中身が入れかわったとき、画面側が読み直すのに使う（変わらない間は、一度確かめたファイルを読み直さない）
+            let date = (item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date)?.timeIntervalSince1970 ?? 0
+            let size = (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value ?? 0
+            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name, "up": up, "mod": "\(Int64(date))-\(size)"])
         }
         q.enableUpdates()
         onEvent?(["type": "cloud", "state": "ready", "items": items])
@@ -106,8 +109,8 @@ final class CloudStore: NSObject {
 
     // MARK: - 読む・書く・消す（ファイルの読み書きは裏のスレッドで、iCloud と取り合わない手順で行う）
 
-    /// 1件読む（まだこの端末に届いていないファイルは、ダウンロードを待ってから読む）
-    func get(_ name: String) {
+    /// 1件読む（まだこの端末に届いていないファイルは、ダウンロードを待ってから読む）。req：画面側が付けた要求の番号。返事にそのまま付ける
+    func get(_ name: String, req: Int? = nil) {
         guard let url = url(for: name), name.hasSuffix(".json") else { return }
         io.async { [weak self] in
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
@@ -117,8 +120,10 @@ final class CloudStore: NSObject {
                 if let data = try? Data(contentsOf: u) { text = String(data: data, encoding: .utf8) }
             }
             DispatchQueue.main.async {
-                if let text = text { self?.onEvent?(["type": "cloudItem", "name": name, "json": text]) }
-                else { self?.onEvent?(["type": "cloudItemFailed", "name": name]) }
+                var reply: [String: Any] = ["type": text == nil ? "cloudItemFailed" : "cloudItem", "name": name]
+                if let text = text { reply["json"] = text }
+                if let req = req { reply["req"] = req }
+                self?.onEvent?(reply)
             }
         }
     }

@@ -54,6 +54,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private var current: Double?
     /// 停止したのに画面側が受け取り終えていない分は、アプリが閉じられても残るようにファイルにも置く
     private let fileQueue = DispatchQueue(label: "hr.recordings")
+    private var misses: [Double: Int] = [:]   // 控えを続けて読めなかった回数
 
     override init() {
         super.init()
@@ -170,9 +171,22 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         buffer.samples.removeAll { ($0.first as? Double ?? 0) > end }
         buffer.cuts = cutTimes()
         buffers[id] = buffer
-        let rows = buffer.samples, cuts = buffer.cuts
-        fileQueue.async { if let dir = Self.folder { RecordFiles.save(id, rows: rows, cuts: cuts, in: dir) } }
+        store(id, wait: 5)
     }
+
+    /// 停止した記録の控えを、ファイルに残す。心拍の行と切断の時刻の両方を書けたと確かめるまで、間をあけてやり直す。
+    /// 切断の時刻は、ファイルとは別の所（UserDefaults）にも写しを置く：片方がなくなっても、切れる前の心拍の使い回しを見分けられるように
+    private func store(_ id: Double, wait: Double) {
+        guard RecordFiles.usable(id), let buffer = buffers[id], let end = buffer.end else { return }   // 受け取り終えた
+        if let copy = RecordFiles.pack(cuts: buffer.cuts, end: end) { UserDefaults.standard.set(copy, forKey: Self.copyKey(id)) }
+        let rows = buffer.samples, cuts = buffer.cuts
+        fileQueue.async { [weak self] in
+            if let dir = Self.folder, RecordFiles.save(id, rows: rows, cuts: cuts, end: end, in: dir) { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self?.store(id, wait: min(60, wait * 2)) }
+        }
+    }
+
+    private static func copyKey(_ id: Double) -> String { "hr.cuts.\(Int64(id))" }
 
     /// 接続番号はアプリを開き直すと 0 に戻るので、切断の時刻は記録といっしょに残す
     private func cutTimes() -> [String: [[Double]]] {
@@ -183,13 +197,21 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     func recordingDone(id: Double) {
         guard current != id else { return }
         buffers[id] = nil
+        if RecordFiles.usable(id) { UserDefaults.standard.removeObject(forKey: Self.copyKey(id)) }
         fileQueue.async { if let dir = Self.folder { RecordFiles.remove(id, in: dir) } }
     }
 
-    /// その記録の心拍と、切断の時刻
-    func samples(of id: Double) -> RecordFiles.Stored {
-        if let buffer = buffers[id] { return .rows(buffer.samples, cuts: buffer.end == nil ? cutTimes() : buffer.cuts) }
-        return fileQueue.sync { Self.folder.map { RecordFiles.load(id, in: $0) } ?? RecordFiles.Stored.none }
+    /// その記録の心拍と、切断の時刻。ファイルがいま読めないだけなら nil
+    func samples(of id: Double) -> RecordFiles.Answer? {
+        if let buffer = buffers[id] {
+            return RecordFiles.Answer(known: true, rows: buffer.samples, cuts: buffer.end == nil ? cutTimes() : buffer.cuts, end: buffer.end)
+        }
+        guard RecordFiles.usable(id) else { return RecordFiles.Answer(known: false) }
+        let copy = UserDefaults.standard.data(forKey: Self.copyKey(id))
+        let tries = misses[id] ?? 0
+        let found = fileQueue.sync { Self.folder.map { RecordFiles.answer(id, copy: copy, giveUp: tries >= 10, in: $0) } ?? RecordFiles.Answer(known: false) }
+        misses[id] = found == nil ? tries + 1 : nil
+        return found
     }
 
     private static var folder: URL? {

@@ -121,17 +121,16 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "recDone": if let id = (body["id"] as? NSNumber)?.doubleValue { heartRate.recordingDone(id: id) }
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
-            let known: Bool, rows: [[Any]], cuts: [String: [[Double]]]?
-            switch heartRate.samples(of: since) {
-            case .rows(let r, let c): known = true; rows = r; cuts = c
-            case .none: known = false; rows = []; cuts = nil
-            case .unreadable: return   // 返事をしない（画面側は「取り込み待ち」のまま、また聞いてくる）
-            }
+            // いま読めないだけなら、返事をしない（画面側は「取り込み待ち」のまま、また聞いてくる）
+            guard let a = heartRate.samples(of: since) else { return }
             // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す。
-            // known：その記録の心拍がこちらに残っているか。cuts：その記録の間に接続が切れた時刻（分からなければ付けない）
+            // known：その記録の心拍がこちらに残っているか。cuts：その記録の間に接続が切れた時刻（分からなければ付けない）。
+            // end：停止した時刻。cutsLost：切断の時刻だけがなくなった（画面側は、確かめられない行を確定させない）
             var reply: [String: Any] = ["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
-                                        "known": known, "samples": rows]
-            if let cuts = cuts { reply["cuts"] = cuts }
+                                        "known": a.known, "samples": a.rows]
+            if let cuts = a.cuts { reply["cuts"] = cuts }
+            if let end = a.end { reply["end"] = end }
+            if a.cutsLost { reply["cutsLost"] = true }
             emit(reply)
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
@@ -143,7 +142,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "proRestore": store.restore()
         case "cloudStart": cloud.start()
         case "cloudStop": cloud.stop()
-        case "cloudGet": if let name = body["name"] as? String { cloud.get(name) }
+        case "cloudGet": if let name = body["name"] as? String { cloud.get(name, req: (body["req"] as? NSNumber)?.intValue) }   // req：何回目の要求か。そのまま返す
         case "cloudPut":
             if let id = body["id"] as? String, let t = body["t"] as? String, let json = body["json"] as? String {
                 cloud.put(id: id, t: t, json: json)
