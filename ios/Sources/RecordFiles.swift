@@ -70,7 +70,8 @@ enum RecordFiles {
         let info = unpack(file) ?? unpack(copy)
         switch load(id, in: dir) {
         case .unreadable: return nil
-        case .none: return Answer(known: false, cuts: info?.cuts, end: info?.end)
+        // 心拍の行がない。切断の時刻のファイルか写しがあるのに中身を読めなければ、「停止はしたが、切断の時刻はなくなった」と伝える（何も残っていないのとは区別する）
+        case .none: return Answer(known: false, cuts: info?.cuts, end: info?.end, cutsLost: info == nil && usable(id) && (copy != nil || fm.fileExists(atPath: url.path)))
         case .rows(let rows, _):
             let new = (try? Data(contentsOf: rowsURL(id, dir)))?.last == mark.last
             return Answer(known: true, rows: rows, cuts: info?.cuts, end: info?.end, cutsLost: new && info == nil)

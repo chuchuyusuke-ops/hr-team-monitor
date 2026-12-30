@@ -911,7 +911,7 @@ function dropStale(a) {
   a.recent = (a.recent || []).filter((h) => {
     if (h.link === a.link) return true;
     const end = (a.ends || []).find((x) => x[0] === h.link)?.[1] ?? awaySince;
-    if (!(h.at > end && h.t <= end)) return true;
+    if (!(h.at > end && h.t <= end) || secOf(h.r, h.t) === h.off) return true;   // その秒に測った値は、使い回しではない
     const i = h.r === recording || pulls.get(h.r.id)?.r === h.r ? h.r.t.lastIndexOf(h.off) : -1;
     if (i >= 0) blankRow(h.r, a.key, h.off, h.v, h.at);
     return false;
@@ -1096,7 +1096,7 @@ const tickGap = (now) => NATIVE && !nativeHidden && lastTick > 0 && now - lastTi
 
 // 裏でためた心拍（[時刻, 心拍計, 心拍数, 接続番号]）が届いた
 function backfill(ev) {
-  const samples = ev.samples || [];
+  let samples = ev.samples || [];
   const mine = (r) => ev.since === undefined || ev.since === r.start;
   const e = [...pulls.values()].find((x) => mine(x.r));
   if (gap && (ev.since === undefined || ev.since === gap.since) && (ev.seq === undefined || ev.seq >= gap.seq)) gap = null;
@@ -1110,10 +1110,13 @@ function backfill(ev) {
   // 停止までの分が手元にある記録は、最後の毎秒の処理より後（停止する直前）の心拍と、空欄に戻した行（e.redo）の実測だけを足す
   const last = r !== recording && (ev.seq === undefined || (e.seq && ev.seq >= e.seq));   // 停止したあとに聞いた返事：これで確定する
   if (r !== recording) {
-    if (e.live && !(last && adoptLive(e, ev))) return;
+    const adopt = e.live;
+    if (adopt && !(last && adoptLive(e, ev))) return;
+    // iPhone 側に心拍の行が残っていない：直前の行に使った心拍（測った時刻・値・接続番号）は画面側も覚えている。これも本物の実測なので、同じように使う
+    if (last && ev.known === false) samples = [...samples, ...(e.recent || []).map((h) => [h.t, h.k.slice(4), h.v, h.link])];
     if (isObj(ev.cuts)) { e.cuts = ev.cuts; if (last) e.sure = true; }   // sure：停止までの切断が、全部分かっている
     checkCuts(e, samples);
-    if (last && ev.cutsLost && !e.sure) blankUnsure(e, samples);
+    if (last && !e.sure && (ev.cutsLost || (adopt && ev.known === false))) blankUnsure(e, samples);
   }
   const redo = (t, id) => (e.redo || []).some(([k, off, , at]) => k === "ble:" + id && t <= at && off === secOf(r, t));
   const unheard = (t, id) => e.got?.["ble:" + id] !== undefined && t > e.got["ble:" + id];   // 測ったのに、停止までに知らせが届いていなかった心拍（空欄にだけ入る）
@@ -1165,8 +1168,8 @@ async function finishPull(e, lost) {
     const doubt = (e.doubt || []).filter((h) => isBlank(r, h.k, h.off));   // 使い回しかどうか決められず、空欄にした行。値は控えておく
     n.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
     if ((lost && unsolved(e)) || doubt.length) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
-    // 切れる前の値の使い回しか、まだ確かめられない行：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
-    const guess = (e.recent || []).filter((h) => !isBlank(n, h.k, h.off)).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
+    // 切れる前の値の使い回しか、まだ確かめられない行（その秒に測った値なら、使い回しではない）：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
+    const guess = (e.recent || []).filter((h) => !isBlank(n, h.k, h.off) && secOf(n, h.t) !== h.off).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
     // 一部の心拍なしの記録では、空欄にした行の値（切れる前の使い回し・決められなかった値）を覚えておく：ほかの端末の未確定の版に同じ値があっても、戻さない
     if (n.lost) { for (const [k, off, v] of e.redo || []) if (isBlank(n, k, off)) noteCut(n, k, off, v); }
     if (guess.length) { n.hr = { ...n.hr }; for (const h of guess) n.hr[h.k] = [...n.hr[h.k]]; setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0])); }
@@ -1273,17 +1276,19 @@ function addPull(r, more) {
 // 記録の途中の保存。停止したときの保存が、どこにもできなかったときのために、直前の行に使った心拍も同じ保存に入れておく（live：停止していない印）
 const recentOf = (r) => [...athletes.values()].flatMap((a) => (a.recent || []).filter((h) => h.r === r).map((h) => ({ k: a.key, off: h.off, at: h.at, t: h.t, link: h.link, v: h.v })));
 const saveLive = (r) => db.put(NATIVE ? { ...r, live: { recent: recentOf(r), redo: liveRedo } } : r).catch(() => {});
-// 停止の保存が、どこにもできていなかった記録：iPhone 側の控えが残っていれば、停止した時刻までを取り込んで確定する。なければ、途中保存のまま残す
+// 停止の保存が、どこにもできていなかった記録：iPhone 側の控えが残っていれば、停止した時刻までを取り込んで確定する。
+// 心拍の行がなくなっていても、停止した時刻か切断の時刻が残っていれば（iPhone 側が停止の知らせを受けた印）、それで切れる前の値の使い回しを除いて「一部の心拍なし」で確定する。
+// どちらも残っていなければ、記録の途中で終わったものなので、途中保存のまま残す
 function adoptLive(e, ev) {
-  const r = e.r;
-  if (ev.known === false) {
+  const r = e.r, gone = ev.known === false;
+  if (gone && !(Number(ev.end) > 0) && !isObj(ev.cuts) && !ev.cutsLost) {
     pulls.delete(r.id); delete r.live; delete r.pullTo;
     serial(r.id, () => db.update(r.id, (cur) => { if (!cur || !cur.live) return null; delete cur.live; return cur; })).then(() => settle(r.id, true), () => {});
     return false;
   }
   const t = (ev.samples || []).reduce((m, x) => Math.max(m, Number(x[0]) || 0), r.end);
   e.live = false; delete r.live; e.to = r.pullTo = Number(ev.end) > 0 ? Number(ev.end) : t; r.end = endOf(r, e.to);
-  native({ cmd: "recStop", id: r.start, end: e.to, keep: true });   // 画面だけが読み直されていて、iPhone 側がまだためている場合
+  if (!gone) native({ cmd: "recStop", id: r.start, end: e.to, keep: true });   // 画面だけが読み直されていて、iPhone 側がまだためている場合
   notePulls();
   return true;
 }
