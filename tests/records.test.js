@@ -996,7 +996,7 @@ for (const seed of [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]) test(`【�
 // 「まだ送り終わっていない」、遅れた切断の知らせを、乱数で混ぜる。正しい答えは、画面のプログラムを使わずに、はじめに決めた内容から計算する：
 // A の0秒：版ごとに値がちがう（155・168・140）→ どの元データも iCloud のどこかに残る（「一部の心拍なし」の版だけは、確定した版があれば、そちらが正しい）／A の9秒：切れる前の168の使い回し → 空欄か、確定した版の155だけ／
 // B：ずっと接続していた → 128のまま／C：端末ごとに別の行だけを持っている → 全部の行がそろう／書いた文は、本文か「使わなかった文」の控えに残り、写真は消したもの以外が残る
-const sim = (seed) => { let x = seed * 49979687 % 2147483647; return (n) => (x = (x * 48271) % 2147483647) % n; };
+const sim = (seed) => { let x = seed * 49979687 % 2147483647; return (n) => (x = (x * 48271) % 2147483647) % n; }, hasText = (t, h) => new RegExp(`${h}(?![0-9])`).test(t);
 for (const seed of [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]) test(`【乱数7】2〜4台・返事の消失と遅れと重複と逆順・保存と送信の失敗・再起動・同じ名前の中身の入れかわり・遅れた切断の知らせ（${seed}）→ 使い回しの168は消え、ほかの心拍・原本・文・写真は全部残って、そろう`, async (b, u) => {
   const rnd = sim(seed), n = 2 + rnd(3), sure = rnd(2), ps = [], log = [`${n}台 確定版${sure ? "あり" : "なし"}`], heads = new Set(), photos = new Map(), mods = {}; let fs7 = {}, clock = 1, text = 0, pic7 = 0, told = false;
   const first = [155, 168, 140, 155], C = Array.from({ length: 10 }, (_, i) => 100 + i), h9 = { k: "ble:A", off: 9, at: ID + 9100, t: ID + 8100, link: 0, v: 168 };
@@ -1013,7 +1013,7 @@ for (const seed of [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]) test(`【�
     if (act === 0) { await p.evaluate(([g, c]) => { fail[g] = c; }, [["get", "put", "getAll"][rnd(3)], 1 + rnd(3)]); await share(i); await p.evaluate(() => { fail = {}; }); }
     if (act === 1) { await p.evaluate((c) => { G.failPut = c; }, 1 + rnd(3)); await share(i, 2); await p.evaluate(() => { G.failPut = 0; }); }
     if (act === 2) { await share(i); await p.waitForTimeout(rnd(15)); await back7(i, { failDb: rnd(3) }); fs7 = await p.evaluate(() => G.files); }
-    if (act === 3) { await open(p); const was = await p.evaluate(() => document.querySelector("#memoText").value), v = `文${++text}`; await write7(p, v); if ((await one(p)).memo === v) { heads.delete(was); heads.add(v); } await share(i); }
+    if (act === 3) { await open(p); const was = await p.evaluate(() => document.querySelector("#memoText").value), v = `文${++text}`; await write7(p, v); for (const h of heads) if (hasText(was, h)) heads.delete(h); heads.add(v); await share(i); }   // 保存に失敗した文も、下書きに残って、あとで必ず入る
     if (act === 4) { await open(p); const c = async () => p.evaluate(() => [...document.querySelectorAll("#memoPhotos .ph")].map((e) => e.style.backgroundImage.slice(5, -2))), a = await c(); await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: color(++pic7) }); await run(p, 300); for (const q of await c()) if (!a.includes(q)) photos.set(q, false); await share(i); }
     if (act === 5) { await open(p); const q = await p.evaluate(() => { const e = document.querySelector("#memoPhotos .ph"); if (!e) return null; const q = e.style.backgroundImage.slice(5, -2); e.querySelector("[data-del]").click(); return q; }); await run(p, 80); if (q) photos.set(q, true); await share(i); }
     if (act === 6 && !told) { await tell7(); await share(0); }
@@ -1029,7 +1029,7 @@ for (const seed of [71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82]) test(`【�
   for (const s of [...l, top]) { const a = col(s); yes(first.slice(0, n).includes(a[0]), "A の0秒 " + a[0]); eq([a.slice(1, 9), a[9], col(s, "B"), col(s, "C")], [up(8, 161), sure ? 155 : null, Array(10).fill(128), C], "心拍 " + w); }
   for (const s of l) { eq([col(s), s.memo, s.photos || [], s.memoOld || []], [col(l[0]), l[0].memo, l[0].photos || [], l[0].memoOld || []], "端末どうし " + w); eq([s.back, s.kept, s.guess], [undefined, undefined, undefined], "片づけ忘れ " + w); }
   for (const v of new Set(first.slice(0, n).filter((_, i) => !(sure && lost7 && i && i < n - 1)))) yes(body.some((s) => col(s)[0] === v), `A の0秒が${v}の原本がない ${J(body.map((s) => col(s)[0]))}（${w}）`);
-  const have = J([l[0].memo, l[0].memoOld || []]); for (const h of heads) yes(have.includes(`"${h}"`), `書いた「${h}」がない ${have}（${w}）`); for (const [q, dead] of photos) eq((l[0].photos || []).includes(q), !dead, `写真（${w}）`);
+  const have = J([l[0].memo, l[0].memoOld || []]); for (const h of heads) yes(hasText(have, h), `書いた「${h}」がない ${have}（${w}）`); for (const [q, dead] of photos) eq((l[0].photos || []).includes(q), !dead, `写真（${w}）`);
   ps.files = fs7; let gets = 0; for (const p of ps) gets -= (await G(p)).gets.length; await steady(ps, w); for (const p of ps) { gets += (await G(p)).gets.length; eq(p.errs, [], "JSエラー"); } yes(gets === 0, `そろったあとも読み続ける ${gets}（${w}）`); yes(body.length <= n + 2, `ファイルの数 ${body.length}（${w}）`);
 });
 
