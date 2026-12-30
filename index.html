@@ -933,7 +933,7 @@ const linkEnds = new Map();   // 心拍計 → [[接続番号, 切れた時刻],
 const crossed = (h, ends) => Array.isArray(ends) && ends.some((x) => Array.isArray(x) && x[0] === h.link && h.t <= x[1] && x[1] < h.at);
 const secOf = (r, t) => Math.round((t - r.start) / 1000);
 // その行より前に切れていた。行のあと（停止まで）に新しい接続で測った心拍は、次の行がない最後の行だけ、同じ秒の実測として使う（次の行があれば、そちらに入っている）
-const stale = (e, h, samples) => crossed(h, e.cuts?.[h.k.slice(4)]) || crossed(h, linkEnds.get(h.k.slice(4)))
+const stale = (e, h, samples) => (secOf(e.r, h.t) !== h.off && (crossed(h, e.cuts?.[h.k.slice(4)]) || crossed(h, linkEnds.get(h.k.slice(4)))))   // その秒に測った値は、使い回しではない
   || samples.some(([t, id, , link]) => "ble:" + id === h.k && link > h.link && t > h.t && t <= e.to && (t <= h.at || (secOf(e.r, t) === h.off && h.off === e.r.t[e.r.t.length - 1])));
 // その行を作ったあとにも、同じ接続で心拍を受けていた（行の値は、切れる前の使い回しではない）
 const alive = (h, samples) => samples.some(([t, id, , link]) => "ble:" + id === h.k && link === h.link && t >= h.at);
