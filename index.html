@@ -2193,7 +2193,10 @@ const tagOf = (s) => hashOf(`${s.memo || ""}|${(Array.isArray(s.photos) ? s.phot
 const noteOf = (s) => Number.isSafeInteger(s.noteAt) && (s.lite || s.noteTag === tagOf(s)) ? s.noteAt : verOf(s);
 // メモの文だけを最後に直した時刻（memoAt）と、その文の印（memoTag）。写真を足しただけでは変わらないので、ほかの端末で直した文を、写真のほうの古い文で上書きしない
 const textTag = (t) => hashOf(t || "");
-const memoOf = (s) => Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(s.memo) ? s.memoAt : noteOf(s);
+// memoEst：その時刻は、文を直した時刻とは限らない（文だけの時刻がない前の版の記録から来た。写真を足しただけでも進んでいる）
+const memoAtOk = (s) => Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(s.memo);
+const memoOf = (s) => (memoAtOk(s) ? s.memoAt : noteOf(s));
+const memoSure = (s) => memoAtOk(s) && !s.memoEst;
 function setNote(s, t) { s.noteAt = t; s.noteTag = tagOf(s); return s; }
 function bump(s, v) { setNote(s, noteOf(s)); s.updatedAt = v; }
 // 次の版の時刻。iCloud にある同じ記録のどのファイル（まだ読めていないものも）よりも新しくし、同じ名前を使わない。
@@ -2207,21 +2210,22 @@ function nextVer(s, human) {
   return !human && g > top && g <= v ? top + 1 : v;
 }
 // ---- 人がメモ・写真を直したとき ----
-const NOTE = ["memo", "memoAt", "memoTag", "memoUp", "memoOld", "photos", "phLog"];
+const NOTE = ["memo", "memoAt", "memoTag", "memoEst", "memoUp", "memoOld", "photos", "phLog"];
 const putNote = (n, x) => { for (const k of NOTE) if (x[k] === undefined) delete n[k]; else n[k] = x[k]; return n; };
-// 文を書きかえる。memoUp：どの文をもとに書いたか（前の文の印。新しい順に40個まで）。ほかの端末に残っている「書きかえる前の文」を、別に書かれた文と取り違えないため
+// 文を書きかえる。memoUp：どの文をもとに書いたか（[前の文の印, 書きかえた時刻]。新しい順に100個まで）。ほかの端末に残っている「書きかえる前の文」を、別に書かれた文と取り違えないため
 function writeMemo(s, text, t, before) {
   const tag = textTag(text), old = s.memoTag ?? textTag(before);
   s.memo = text;
   if (tag === old && Number.isSafeInteger(s.memoAt) && !s.memoOnly) return;   // メモだけの記録は、日付だけを直すこともある
-  s.memoUp = [...new Set([old, ...(s.memoUp || [])])].filter((x) => x !== tag).slice(0, 40);
-  s.memoAt = t; s.memoTag = tag;
+  const up = upOf(s);
+  for (const x of [old, ...(typeof before === "string" ? [textTag(before)] : [])]) if (x !== tag) up.set(x, Math.max(t, up.get(x) || 0));
+  s.memoUp = upList(up); s.memoAt = t; s.memoTag = tag; delete s.memoEst;
 }
 // 写真を足す・消す：1枚ごとに時刻を付ける（足した時刻は＋、消した時刻は−）。写真がないだけの版を「消した」と取り違えない
 function photoEdit(s, change) {
   // 写真を直しても、文の時刻は進めない（まだ保存していない文があれば、書きかえる前の文の時刻を持っておく）
   const m = edits.get(s.id), text = m?.memo ? m.base : s.memo || "";
-  if (!(Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(text))) { s.memoAt = noteOf({ ...s, memo: text }); s.memoTag = textTag(text); }
+  if (!(Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(text))) { s.memoAt = noteOf({ ...s, memo: text }); s.memoTag = textTag(text); s.memoEst = true; }
   const log = photoLog(s), was = phIds(s.photos), t = Math.max(Date.now(), ...Object.values(log).map((x) => Math.abs(x) + 1));
   change(s.photos);
   const now = phIds(s.photos);
@@ -2381,9 +2385,9 @@ async function loadDrafts() {
     if (!s) { if (goneAt(id)) setDraft(id, null); continue; }
     const now = s.memo || "", mine = typeof d.base === "string" ? d.base === now : d.at >= noteOf(s);
     // もう入っている（空にしただけの下書きで、ほかで書いた文を消さない）・この下書きをもとに、もう書き直してある
-    const memo = !(now === d.memo || (!mine && (now.includes(d.memo) || upOf(s).includes(textTag(d.memo)))));
+    const memo = !(now === d.memo || (!mine && (now.includes(d.memo) || upOf(s).has(textTag(d.memo)))));
     let photos = false;
-    if (Array.isArray(d.photos)) { const x = mergeNote(s, { ...s, photos: d.photos.filter(safeImg), phLog: isObj(d.phLog) ? d.phLog : {} }); photos = logKey(x) !== logKey(s); if (photos) { s.memoAt = memoOf(s); s.memoTag = textTag(now); s.photos = x.photos; s.phLog = x.phLog; } }
+    if (Array.isArray(d.photos)) { const x = mergeNote(s, { ...s, photos: d.photos.filter(safeImg), phLog: isObj(d.phLog) ? d.phLog : {} }); photos = logKey(x) !== logKey(s); if (photos) { if (!memoSure(s)) s.memoEst = true; s.memoAt = memoOf(s); s.memoTag = textTag(now); s.photos = x.photos; s.phLog = x.phLog; } }
     if (!memo && !photos) { setDraft(id, null); continue; }
     if (memo) s.memo = mine || d.memo.includes(now) ? d.memo : `${now}\n\n（保存できていなかったメモ）\n${d.memo}`;
     edits.set(id, { s, memo, photos, base: now, fail: s });
@@ -2444,9 +2448,12 @@ function photoLog(s) {
   return out;
 }
 const logKey = (s) => JSON.stringify(Object.entries(photoLog(s)).sort((x, y) => (x[0] < y[0] ? -1 : 1)));
-const upOf = (s) => (Array.isArray(s.memoUp) ? s.memoUp : []);
+const UP_MAX = 100;
+const upOf = (s) => new Map((Array.isArray(s.memoUp) ? s.memoUp : []).map((x) => (Array.isArray(x) ? x : [x, 0])));   // 文の印 → 書きかえた時刻（時刻が残っていなければ 0）
+const upList = (m) => [...m].sort((p, q) => q[1] - p[1] || p[0] - q[0]).slice(0, UP_MAX);
 const oldOf = (s) => (Array.isArray(s.memoOld) ? s.memoOld : []);
-const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), oldOf(s), logKey(s)]);
+// 書きかえる前の文の記録（memoUp）も中身のうち：文と時刻が同じでも、これがない版だけが残ると、あとから届いた「書きかえる前の文」を見分けられない
+const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), memoSure(s) ? 1 : 0, upList(upOf(s)), oldOf(s), logKey(s)]);
 // 中身の印：同じ中身なら、どの端末で作っても同じ数になる（版の時刻は入れない）。
 // メモ・写真を直した時刻は中身のうち：同じ文でも、あとで直したほうの時刻をなくすと、その間に書かれた古い文が戻ってしまう
 function sig(s) {
@@ -2455,26 +2462,29 @@ function sig(s) {
 }
 // 写真そのものを持たない控え（片づけてよいか確かめる間だけ使う）
 const lite = (s) => { const { photos, noteTag, ...x } = s; return { ...x, noteAt: noteOf(s), phLog: photoLog(s), phs: s.lite ? s.phs : phIds(photos), lite: true }; };
-// メモ・写真を合わせる。文は、文を直した時刻の新しいほう。写真は1枚ずつ、足した・消したの新しいほう。どの順番で何回合わせても同じになる。
-// 別々の端末で書かれて使わなかった文は、記録の中（memoOld）に残す。書きかえる前の文（memoUp にある）は残さない
+// メモ・写真を合わせる。どの順番で何回合わせても同じになる。
+// 文：両方の版にある文（本文と、使わなかった文の控え memoOld）をすべて候補にして、その中から毎回選び直す。
+// ・同じ文が両方にあれば、文を直した時刻が確かなほう（memoEst でないほう）の時刻を使う。前の版で写真を足した時刻を、文の時刻に繰り上げない
+// ・書きかえる前の文だと分かるもの（memoUp にある）は候補から外す。時刻が確かなら、書きかえたあとに書き直された同じ文は残す
+// ・残りのうち、いちばん新しい文を本文にする。別々の端末で書かれて使わなかった文は、記録の中（memoOld）に残す
+// 写真：1枚ずつ、足した・消したの新しいほう
 function mergeNote(a, b) {
-  const x = a.memo || "", y = b.memo || "", ta = memoOf(a), tb = memoOf(b), known = (s) => Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(s.memo);
-  let w = Math.sign(ta - tb);
-  if (x !== y) {
-    // 文だけの時刻がない前の版：写真を足しただけでも時刻が進んでいる。書きかえる前の文だと分かれば、時刻にかかわらず使わない
-    const ua = upOf(a).includes(textTag(y)), ub = upOf(b).includes(textTag(x));
-    if (ua !== ub && !known(ua ? b : a)) w = ua ? 1 : -1;
-    if (!w) w = x.length !== y.length ? Math.sign(x.length - y.length) : x > y ? 1 : -1;
-  } else if (!w && a.memoOnly) w = Math.sign(a.start - b.start);
-  const win = w < 0 ? b : a, lose = w < 0 ? a : b, memo = win.memo || "", tag = textTag(memo), t = Math.max(ta, tb);
-  const m = { memo, noteAt: Math.max(noteOf(a), noteOf(b)), win };
-  if (known(a) || known(b) || t !== m.noteAt) { m.memoAt = t; m.memoTag = tag; }
-  const up = [...new Set([...upOf(win), ...upOf(lose)])].filter((g) => g !== tag).slice(0, 40);
-  if (up.length) m.memoUp = up;
-  const old = new Map();
-  for (const [at, text] of [...oldOf(a), ...oldOf(b), ...(x !== y ? [[memoOf(lose), lose.memo || ""]] : [])]) if (text.trim() && !up.includes(textTag(text))) old.set(text, Math.max(at, old.get(text) || 0));
-  const texts = [memo, ...old.keys()], left = [...old].map(([text, at]) => [at, text]).filter(([, text]) => !texts.some((u) => u.includes(text) && (u.length > text.length || u === memo)))
-    .sort((p, q) => q[0] - p[0] || (p[1] < q[1] ? -1 : 1)).slice(0, 20);
+  const x = a.memo || "", y = b.memo || "", ta = memoOf(a), tb = memoOf(b), up = upOf(a), all = new Map();
+  for (const [k, t] of upOf(b)) up.set(k, Math.max(t, up.get(k) ?? 0));
+  for (const [text, at, est] of [[x, ta, !memoSure(a)], [y, tb, !memoSure(b)], ...[...oldOf(a), ...oldOf(b)].map(([at, text, e]) => [text, at, !!e])]) {
+    const p = all.get(text);
+    if (!p || (p.est !== est ? p.est : at > p.at)) all.set(text, { text, at, est, tag: textTag(text) });
+  }
+  const live = [...all.values()].filter((p) => !(up.has(p.tag) && (p.est || p.at <= up.get(p.tag)))), list = live.length ? live : [...all.values()];
+  const best = list.reduce((p, q) => ((q.at - p.at || q.text.length - p.text.length || (q.text > p.text ? 1 : -1)) > 0 ? q : p)), memo = best.text;
+  let w = x === y ? Math.sign(ta - tb) : x === memo ? 1 : y === memo ? -1 : Math.sign(ta - tb);
+  if (!w && a.memoOnly) w = Math.sign(a.start - b.start);
+  const m = { memo, noteAt: Math.max(noteOf(a), noteOf(b)), win: w < 0 ? b : a };
+  if (!best.est || best.at !== m.noteAt) { m.memoAt = best.at; m.memoTag = best.tag; if (best.est) m.memoEst = true; }
+  if (up.size) m.memoUp = upList(up);
+  // 文を消した版（空の文）も、あとで選び直すことがある間は候補として残す（いまの本文の時刻が確かになって、前に戻ったときなど）。どの順番で届いても同じ結果になる
+  const rest = list.filter((p) => p !== best && (p.text.trim() || !p.est || !list.some((q) => !q.est && q.at > p.at)));
+  const left = rest.sort((p, q) => q.at - p.at || (p.text < q.text ? -1 : 1)).slice(0, 20).map((p) => (p.est ? [p.at, p.text, 1] : [p.at, p.text]));
   if (left.length) m.memoOld = left;
   const la = photoLog(a), lb = photoLog(b), log = {};
   for (const k of new Set([...Object.keys(la), ...Object.keys(lb)])) { const p = la[k] || 0, q = lb[k] || 0; log[k] = Math.abs(p) !== Math.abs(q) ? (Math.abs(p) > Math.abs(q) ? p : q) : Math.max(p, q); }
@@ -3242,9 +3252,9 @@ function sanitizeSession(x, notes) {
   if (Number.isSafeInteger(x.stopped) && x.stopped > 0 && !out.lost) out.stopped = x.stopped;   // 心拍まで確定した記録の、停止した時刻
   if (Number.isSafeInteger(x.noteAt) && x.noteAt > 0) out.noteAt = x.noteAt;   // メモ・写真を最後に直した時刻
   if (Number.isSafeInteger(x.noteTag)) out.noteTag = x.noteTag;
-  if (Number.isSafeInteger(x.memoAt) && x.memoAt > 0 && Number.isSafeInteger(x.memoTag)) { out.memoAt = x.memoAt; out.memoTag = x.memoTag; }   // 文だけを最後に直した時刻
-  if (Array.isArray(x.memoUp)) { const up = x.memoUp.filter(Number.isSafeInteger).slice(0, 40); if (up.length) out.memoUp = up; }   // 書きかえる前の文の印
-  if (Array.isArray(x.memoOld)) { const old = x.memoOld.filter((o) => Array.isArray(o) && Number.isSafeInteger(o[0]) && typeof o[1] === "string" && o[1].length <= BK_LIMIT.memo).slice(0, 20).map((o) => [o[0], o[1]]); if (old.length) out.memoOld = old; }   // 別の端末で書かれて、使わなかった文
+  if (Number.isSafeInteger(x.memoAt) && x.memoAt > 0 && Number.isSafeInteger(x.memoTag)) { out.memoAt = x.memoAt; out.memoTag = x.memoTag; if (x.memoEst === true) out.memoEst = true; }   // 文だけを最後に直した時刻
+  if (Array.isArray(x.memoUp)) { const up = x.memoUp.filter((u) => Number.isSafeInteger(u) || (Array.isArray(u) && u.length === 2 && u.every((n) => Number.isSafeInteger(n) && n >= 0))).slice(0, UP_MAX); if (up.length) out.memoUp = up; }   // 書きかえる前の文の印
+  if (Array.isArray(x.memoOld)) { const old = x.memoOld.filter((o) => Array.isArray(o) && Number.isSafeInteger(o[0]) && typeof o[1] === "string" && o[1].length <= BK_LIMIT.memo).slice(0, 20).map((o) => (o[2] ? [o[0], o[1], 1] : [o[0], o[1]])); if (old.length) out.memoOld = old; }   // 別の端末で書かれて、使わなかった文
   if (isObj(x.phLog)) { const e = Object.entries(x.phLog).filter(([k, t]) => /^[0-9a-z]{1,16}(#\d{1,4})?$/.test(k) && Number.isSafeInteger(t) && t !== 0).slice(0, 5000); if (e.length) out.phLog = Object.fromEntries(e); }   // 写真を足した・消した時刻
   if (x.memo !== undefined && x.memo !== null) {
     if (typeof x.memo !== "string") bkFail("練習メモの形が正しくありません");
