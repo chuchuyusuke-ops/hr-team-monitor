@@ -975,14 +975,17 @@ async function runFixes() {
           if (!cur || !Array.isArray(cur.guess)) return null;   // 消した・もう直してある
           const rows = cur.guess.filter((h) => hit.some((x) => sameRow(x, h)));
           if (!rows.length) return null;
+          // 使い回しと分かった値（s.cut）を記録に残し、確定した版の値でないマスを空欄にする。
+          // 照合待ちかどうかは、確かさの数では決めない：未確定の同じ値の版と合わさると、その版の値の数だけ確かさが上がってしまう
           const set = [];
-          for (const h of rows) {   // あとから入った確かな値（ほかの端末の確定版など）は変えない
+          for (const h of rows) {
+            noteCut(cur, h.k, h.off, h.v);
             const i = cur.t.lastIndexOf(h.off);
-            if (i >= 0 && cur.hr[h.k]?.[i] === h.v && sureOf(cur, h.k, baseOf(cur))[i] === 0) set.push([h.k, i, null, h.none ? CUT : SURE]);   // none：iPhone 側の控えがなく、実測がなかったとは言いきれない
+            if (i >= 0 && cur.hr[h.k]?.[i] === h.v && sureOf(cur, h.k, baseOf(cur))[i] < 2 * CELL) set.push([h.k, i, null, CUT]);
           }
           setCells(cur, set);
           cur.guess = cur.guess.filter((h) => !rows.includes(h)); if (!cur.guess.length) delete cur.guess;
-          if (set.length) bump(cur, nextVer(cur));
+          bump(cur, nextVer(cur));
           return (out = cur);
         }));
       } catch { if (!fixT) fixT = setTimeout(() => { fixT = 0; runFixes(); }, 3000); continue; }   // 保存できない：直す内容は残し、あとでもう一度
@@ -1164,6 +1167,8 @@ async function finishPull(e, lost) {
     if ((lost && unsolved(e)) || doubt.length) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
     // 切れる前の値の使い回しか、まだ確かめられない行：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
     const guess = (e.recent || []).filter((h) => !isBlank(n, h.k, h.off)).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
+    // 一部の心拍なしの記録では、空欄にした行の値（切れる前の使い回し・決められなかった値）を覚えておく：ほかの端末の未確定の版に同じ値があっても、戻さない
+    if (n.lost) { for (const [k, off, v] of e.redo || []) if (isBlank(n, k, off)) noteCut(n, k, off, v); }
     if (guess.length) { n.hr = { ...n.hr }; for (const h of guess) n.hr[h.k] = [...n.hr[h.k]]; setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0])); }
     // 待っている間に届いた、ほかの端末の版の心拍を合わせる（元のファイルは iCloud にあるまま。片づけは settle が確かめてから行う）
     for (const x of e.extra || []) {
@@ -2425,7 +2430,7 @@ const memoBusy = (id) => edits.has(id) || (reviewMode === "session" && openSid =
 // メモ・写真は、心拍とは別に合わせる（mergeNote）
 const hrRank = (s) => (s.lost || s.pullTo ? 0 : s.stopped ? 2 : 1);
 const hrCount = (s) => { let n = 0; for (const k in s.hr) if (Array.isArray(s.hr[k])) for (const v of s.hr[k]) if (v != null) n++; return n; };
-const sameHearts = (a, b) => a.t === b.t && a.hr === b.hr || JSON.stringify([a.start, a.end, a.t, a.hr, a.mix, hrRank(a)]) === JSON.stringify([b.start, b.end, b.t, b.hr, b.mix, hrRank(b)]);
+const sameHearts = (a, b) => a.t === b.t && a.hr === b.hr || JSON.stringify([a.start, a.end, a.t, a.hr, a.mix, a.cut, hrRank(a)]) === JSON.stringify([b.start, b.end, b.t, b.hr, b.mix, b.cut, hrRank(b)]);
 function hashOf(t) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
   a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
   return 4294967296 * (2097151 & b) + (a >>> 0); }
@@ -2456,9 +2461,10 @@ const oldOf = (s) => (Array.isArray(s.memoOld) ? s.memoOld : []);
 const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), memoSure(s) ? 1 : 0, upList(upOf(s)), oldOf(s), logKey(s)]);
 // 中身の印：同じ中身なら、どの端末で作っても同じ数になる（版の時刻は入れない）。
 // メモ・写真を直した時刻は中身のうち：同じ文でも、あとで直したほうの時刻をなくすと、その間に書かれた古い文が戻ってしまう
+const heartKey = (s) => hashOf(JSON.stringify([hrRank(s), s.t, Object.keys(s.hr || {}).sort().map((k) => [k, s.hr[k], s.mix?.[k] || null]), cutKey(s)]));   // 心拍だけの印
 function sig(s) {
   const r = hrRank(s);
-  return hashOf(JSON.stringify([s.start, s.end, !!s.memoOnly, r, r === 2 ? s.stopped : 0, noteSig(s), s.t, Object.keys(s.hr || {}).sort().map((k) => [k, s.hr[k], s.people?.[k] || null, s.mix?.[k] || null])]));
+  return hashOf(JSON.stringify([s.start, s.end, !!s.memoOnly, r, r === 2 ? s.stopped : 0, noteSig(s), s.t, Object.keys(s.hr || {}).sort().map((k) => [k, s.hr[k], s.people?.[k] || null, s.mix?.[k] || null]), cutKey(s)]));
 }
 // 写真そのものを持たない控え（片づけてよいか確かめる間だけ使う）
 const lite = (s) => { const { photos, noteTag, ...x } = s; return { ...x, noteAt: noteOf(s), phLog: photoLog(s), phs: s.lite ? s.phs : phIds(photos), lite: true }; };
@@ -2505,14 +2511,21 @@ function sureOf(s, k, base) {
   return out;
 }
 const baseOf = (s) => hrRank(s) * CELL + hrCount(s);
-const CUT = CELL, SURE = -2;   // 切れていたと分かった空欄（実測がなかったとまでは言えない）／その記録で確定した値
+const CUT = 0;   // 切れていたと分かった空欄：ほかの版に別の値（実測）があれば、そちらを使う
+// 切れる前の値の使い回しだと分かった（または、使い回しでないと確かめられなかった）値：s.cut = { 選手: [[秒, 値], …] }。
+// 記録といっしょに iCloud にも送る。どの版から来ても、確定した版（確かさ2）の値でなければ使わない。合わせるときは足し合わせるだけなので、届く順番で結果が変わらない
+const cutOf = (s) => (isObj(s.cut) ? s.cut : {});
+const isCut = (s, k, off, v) => (cutOf(s)[k] || []).some((x) => x[0] === off && x[1] === v);
+const byPair = (p, q) => p[0] - q[0] || p[1] - q[1];
+function noteCut(s, k, off, v) { if (v != null && !isCut(s, k, off, v)) s.cut = { ...cutOf(s), [k]: [...(cutOf(s)[k] || []), [off, v]].sort(byPair) }; }
+const cutKey = (s) => Object.keys(cutOf(s)).sort().map((k) => [k, [...s.cut[k]].sort(byPair)]);
 // 一部のマスだけ、値と確かさを入れ直す（list：[選手, 行, 値, 確かさ]）。s.hr の中の並びは書きかえる
 function setCells(s, list) {
   const was = baseOf(s), sure = {}, mix = {};
   for (const k in s.hr) sure[k] = sureOf(s, k, was);
   for (const [k, i, v, q] of list) if (sure[k] && i >= 0) { s.hr[k][i] = v; sure[k][i] = q; }
-  const now = baseOf(s), top = 2 * CELL + hrCount(s);
-  for (const k in sure) { const q = sure[k].map((x) => (x === was ? now : x === SURE ? top : x)); if (q.some((x) => x !== now)) mix[k] = mixOf(q); }
+  const now = baseOf(s);
+  for (const k in sure) { const q = sure[k].map((x) => (x === was ? now : x)); if (q.some((x) => x !== now)) mix[k] = mixOf(q); }
   if (Object.keys(mix).length) s.mix = mix; else delete s.mix;
 }
 function mixOf(sure) { const m = []; for (const q of sure) { const r = q < 0 ? -1 : Math.floor(q / CELL), n = q < 0 ? 0 : q % CELL, z = m.length - 3; if (z >= 0 && m[z + 1] === r && m[z + 2] === n) m[z]++; else m.push(1, r, n); } return m; }
@@ -2537,15 +2550,18 @@ function mergeRec(a, b) {
   const rows = [...ak.map((k, i) => [a.t[i], i, bi.get(k) ?? -1, k]), ...bk.map((k, j) => [b.t[j], -1, j, k]).filter((q) => !ai.has(q[3]))];
   rows.sort((p, q) => p[0] - q[0] || nth(p[3]) - nth(q[3]));   // 同じ秒の中は、出てきた順（数として比べる）
   m.t = rows.map((q) => q[0]);
+  for (const s of [a, b]) for (const k in cutOf(s)) for (const [off, v] of s.cut[k]) noteCut(m, k, off, v);
   const qa = baseOf(a), qb = baseOf(b), sure = {};
   for (const k of new Set([...Object.keys(a.hr), ...Object.keys(b.hr)])) {
     const ha = a.hr[k], hb = b.hr[k], sa = ha && sureOf(a, k, qa), sb = hb && sureOf(b, k, qb), q = sure[k] = [];
-    m.hr[k] = rows.map(([, i, j]) => {
-      const p = sa && i >= 0 ? sa[i] : -1, r = sb && j >= 0 ? sb[j] : -1, u = p < 0 ? null : ha[i] ?? null, v = r < 0 ? null : hb[j] ?? null;
+    const dead = m.cut?.[k] && new Set(m.cut[k].map((x) => x.join()));
+    m.hr[k] = rows.map(([off, i, j]) => {
+      let p = sa && i >= 0 ? sa[i] : -1, r = sb && j >= 0 ? sb[j] : -1, u = p < 0 ? null : ha[i] ?? null, v = r < 0 ? null : hb[j] ?? null;
+      if (dead) { if (u !== null && p < 2 * CELL && dead.has(off + "," + u)) { u = null; p = CUT; } if (v !== null && r < 2 * CELL && dead.has(off + "," + v)) { v = null; r = CUT; } }   // 使い回しだと分かっている値
       if (u === v || p < 0 || r < 0) { q.push(Math.max(p, r)); return p < 0 ? v : u; }
       const x = Math.floor(p / CELL), y = Math.floor(r / CELL);
       const useA = x !== y ? x > y : u === null || v === null ? (u === null) === (x === 2) : p !== r ? p > r : u > v;
-      const lose = useA ? v : u, sureWin = (Math.max(x, y) === 2 && Math.min(x, y) === 0) || (Math.max(p, r) === CUT && Math.min(p, r) === 0);   // 確定版と未確定版なら確定版が、使い回しと分かった値なら空欄が正しい。それ以外の食い違いは決められない
+      const lose = useA ? v : u, sureWin = Math.max(x, y) === 2 && Math.min(x, y) === 0;   // 確定版と未確定版なら確定版が正しい。それ以外の食い違いは決められない
       if (lose !== null && !sureWin) { if (useA) lossB = true; else lossA = true; }
       q.push(useA ? p : r); return useA ? u : v;
     });
@@ -2745,13 +2761,13 @@ function settle(id, ask) {
     if (verOf(s) <= goneAt(id) && !isBack(s)) { if (ask) for (const x of live) cloudWant(x.name); return; }
     if (live.length === 1 && live[0].name === fileOf(s) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && cloud.ok.get(id) === okMark(live[0])) return;
     const me = plain(s), mine = sig(me), done = [];
-    let hold = false, top = 0;
+    let hold = false, top = 0, heart = 0;
     for (const x of live) {
       const g = cloud.seen.get(x.name);
-      if (g && g.sig !== mine && !g.keep) {
+      if (g && g.sig !== mine && !(g.keep && g.keep === (heart = heart || heartKey(me)))) {   // 残すと決めた元データも、手元の心拍が変わったら決め直す（使い回しだと分かって空欄になったマスに、入れられる値があるかもしれない）
         const c = g.s ? covers(me, g.s, mine) : "no";
         if (c === "no") cloud.seen.delete(x.name);   // まだ合わせていない・手元の心拍が減っていた：もう一度読んで足す
-        else if (c === "keep") g.keep = true;
+        else g.keep = c === "keep" ? (heart = heart || heartKey(me)) : false;
       }
       const h = cloud.seen.get(x.name);
       if (!h) { hold = true; if (ask) cloudWant(x.name); else if (!reading()) cloudAgain(); continue; }
@@ -2845,6 +2861,7 @@ async function cloudReceive(name, json) {
     else if (verOf(cur) <= goneAt(id) && !isBack(cur)) {
       // 手元は消す前の版、届いたのは消したあとに戻した・直した版：保存できてから、丸ごと置きかわる（保存できなければ、手元の版が残る）。
       // 書いている途中のメモは消さない（保存するときに、新しい版へ入れる）
+      if (cur.guess) s.guess = cur.guess;   // 切断の照合待ちは、この端末にしかない
       await db.put(setNote(s, noteOf(s))); cloud.seen.set(name, { sig: sig(s), s: null });
       if (cloud.out.delete(id)) saveOut();
     } else {
@@ -3315,6 +3332,12 @@ function sanitizeSession(x, notes) {
         out.mix = {};
         for (const k of Object.keys(x.mix)) { const q = sureOf({ t, mix: x.mix }, k, 0); out.mix[k] = mixOf(order.map((i) => q[i])); }
       } else delete out.stopped;
+    }
+    // 切れる前の値の使い回しだと分かっている値
+    if (isObj(x.cut)) {
+      const cut = {};
+      for (const k of Object.keys(x.cut)) if (keys.includes(k) && Array.isArray(x.cut[k])) { const l = x.cut[k].filter((q) => Array.isArray(q) && q.length === 2 && Number.isFinite(q[0]) && Number.isFinite(q[1])).slice(0, 1000).map((q) => [q[0], q[1]]); if (l.length) cut[k] = l; }
+      if (Object.keys(cut).length) out.cut = cut;
     }
   }
   // 終了時刻：開始より前・記録より短い・長すぎるときは、記録の最後の時刻から直す
