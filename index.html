@@ -1321,22 +1321,31 @@ async function loadPulls() {
   if (pulls.size) { askWait = 3000; askNative(); }
 }
 // 待機情報の控え（PULL_KEY）に頼らず、保存先の記録そのものから、取り込みが終わっていないものを探す（「きろく」を開かなくても、起動したときに確定できる）。
-// 毎回すべての記録（写真も入っている）を読まないように、前に最後まで調べた所（まだ終わっていない記録があれば、その手前）の7日前から読む
-const SCAN_KEY = "hrTeamMonitor.scanned.v1";
+// 番号は端末の時計から作るので、日付では「もう調べた所」を決められない（時計がずれていた・直したあとの記録を見落とす）。
+// 番号の一覧（中身は読まない）と、読んで「終わっている」と確かめた番号を比べて、まだのものだけを読む。確定した記録が、取り込み待ちに戻ることはない
+const CHECK_KEY = "hrTeamMonitor.checked.v1";
+const checked = new Set();   // 終わっていると確かめた記録の番号
 let scanned = false;
 async function scanPulls() {
   if (scanned) return true;
-  let from = 0, top = 0;
-  try { from = Math.min(Number(localStorage.getItem(SCAN_KEY)) || 0, Date.now()); } catch {}   // 時計が進んでいたときの記録が混ざっていても、いまより先からは読まない
-  const found = [];
-  try { await db.scan(from - 7 * 864e5, (s) => { top = Math.max(top, s.id); if (s.pullTo || s.live) found.push(s); if (Array.isArray(s.guess)) guesses.set(s.id, s.guess); }); } catch { return false; }
-  for (const s of found) {
-    if (unread.has(s.id)) continue;
-    addPull(s);
-  }
+  try {
+    const keys = await db.keys(), have = new Set(keys), n = checked.size;
+    for (const id of checked) if (!have.has(id)) checked.delete(id);
+    const todo = keys.filter((id) => !checked.has(id)).reverse();   // 新しいものから
+    if (!todo.length && checked.size !== n) keepNote(CHECK_KEY, JSON.stringify([...checked]));
+    for (let i = 0; i < todo.length; i += 25) {   // 写真も入っているので、少しずつ読む
+      const before = pulls.size;
+      for (const s of await db.some(todo.slice(i, i + 25))) {
+        if (!s) continue;
+        if (Array.isArray(s.guess)) guesses.set(s.id, s.guess);
+        if (s.pullTo || s.live) { if (!unread.has(s.id)) addPull(s); }
+        else if (!Array.isArray(s.guess) && Number.isSafeInteger(s.id)) checked.add(s.id);
+      }
+      keepNote(CHECK_KEY, JSON.stringify([...checked]));   // 途中で閉じられても、続きから
+      if (pulls.size > before && i + 25 < todo.length) { askWait = 3000; askNative(); }   // 残りを読み終わるのを待たない
+    }
+  } catch { return false; }
   scanned = true;
-  const next = Math.min(top, ...found.map((s) => s.id));
-  if (next > 0 && next !== from) try { localStorage.setItem(SCAN_KEY, String(next)); } catch {}
   runFixes();
   return true;
 }
@@ -2096,8 +2105,7 @@ const db = (() => {
     get: (id) => tx("readonly", (st) => st.get(id)),
     all: () => tx("readonly", (st) => st.getAll()),
     keys: () => tx("readonly", (st) => st.getAllKeys()),
-    // 番号が from より大きい記録を、1件ずつ読む（全部を一度にメモリに置かない）
-    scan: (from, fn) => tx("readonly", (st) => { const q = st.openCursor(IDBKeyRange.lowerBound(from, true)); q.onsuccess = () => { const c = q.result; if (c) { fn(c.value); c.continue(); } }; }),
+    some: (ids) => { const out = []; return tx("readonly", (st) => { ids.forEach((id, i) => { const g = st.get(id); g.onsuccess = () => { out[i] = g.result; }; }); }).then(() => out); },
   };
 })();
 
@@ -2182,7 +2190,7 @@ const carry = (n, cur) => { for (const k of ["back", "guess"]) if (cur && cur[k]
 const CLOUD_OK_KEY = "hrTeamMonitor.cloudOk.v1";
 const okMark = (f) => `${f.t}|${f.mod ?? ""}`;
 if (NATIVE) { const o = readNote(CLOUD_OK_KEY); if (o && typeof o === "object" && !Array.isArray(o)) for (const id in o) cloud.ok.set(Number(id), String(o[id])); }
-if (NATIVE) joinFixes(readNote(FIX_KEY));
+if (NATIVE) { joinFixes(readNote(FIX_KEY)); addIds(checked, readNote(CHECK_KEY)); }
 let okT = 0;
 function setOk(id, f) {
   const m = f ? okMark(f) : undefined;
@@ -2403,6 +2411,7 @@ async function loadDrafts() {
 Object.assign(joinSide, {
   [PULL_KEY]: (x) => joinPulls(x),
   [FIX_KEY]: (x) => joinFixes(x),
+  [CHECK_KEY]: (x) => addIds(checked, x),
   [CLOUD_OUT_KEY]: (x) => addIds(cloud.out, x),
   [CLOUD_BACK_KEY]: (x) => addIds(restored, x),
   [CLOUD_GONE_KEY]: (x) => addTimes(gone, x),
