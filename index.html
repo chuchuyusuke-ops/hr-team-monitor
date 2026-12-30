@@ -2838,6 +2838,7 @@ function settle(id, ask) {
     if (!hold && (!at || verOf(s) < top || cloud.seen.get(at.name).sig !== mine)) {
       if (at || verOf(s) < top) {   // いちばん新しい版が手元と同じ中身なら、その時刻に合わせるだけ。ちがえば、使われていない名前で送る
         const twin = live.find((x) => x.t === top && cloud.seen.get(x.name)?.sig === mine);
+        if (!twin && tooOften(id, mine)) { cloudAgain(); return; }
         s = { ...s }; bump(s, twin ? twin.t : nextVer(s)); await db.put(s);
         if (!twin) cloudSend(s); else return finish(s, twin);
       } else cloudSend(s);
