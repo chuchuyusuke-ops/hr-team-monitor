@@ -2549,8 +2549,8 @@ const CUT = 0;   // 切れていたと分かった空欄：ほかの版に別の
 // 記録といっしょに iCloud にも送る。どの版から来ても、確定した版（確かさ2）の値でなければ使わない。合わせるときは足し合わせるだけなので、届く順番で結果が変わらない
 const cutOf = (s) => (isObj(s.cut) ? s.cut : {});
 const isCut = (s, k, off, v) => (cutOf(s)[k] || []).some((x) => x[0] === off && x[1] === v);
-const byPair = (p, q) => p[0] - q[0] || p[1] - q[1];
-function noteCut(s, k, off, v) { if (v != null && !isCut(s, k, off, v)) s.cut = { ...cutOf(s), [k]: [...(cutOf(s)[k] || []), [off, v]].sort(byPair) }; }
+const byPair = (p, q) => p[0] - q[0] || p[1] - q[1], CUT_MAX = 2000;   // 選手1人ぶんの上限。並べてから切るので、どの順番で足しても同じ
+function noteCut(s, k, off, v) { if (v != null && !isCut(s, k, off, v)) s.cut = { ...cutOf(s), [k]: [...(cutOf(s)[k] || []), [off, v]].sort(byPair).slice(0, CUT_MAX) }; }
 const cutKey = (s) => Object.keys(cutOf(s)).sort().map((k) => [k, [...s.cut[k]].sort(byPair)]);
 // 一部のマスだけ、値と確かさを入れ直す（list：[選手, 行, 値, 確かさ]）。s.hr の中の並びは書きかえる
 function setCells(s, list) {
@@ -3396,7 +3396,7 @@ function sanitizeSession(x, notes) {
     // 切れる前の値の使い回しだと分かっている値
     if (isObj(x.cut)) {
       const cut = {};
-      for (const k of Object.keys(x.cut)) if (keys.includes(k) && Array.isArray(x.cut[k])) { const l = x.cut[k].filter((q) => Array.isArray(q) && q.length === 2 && Number.isFinite(q[0]) && Number.isFinite(q[1])).slice(0, 1000).map((q) => [q[0], q[1]]); if (l.length) cut[k] = l; }
+      for (const k of Object.keys(x.cut)) if (keys.includes(k) && Array.isArray(x.cut[k])) { const l = x.cut[k].filter((q) => Array.isArray(q) && q.length === 2 && Number.isFinite(q[0]) && Number.isFinite(q[1])).map((q) => [q[0] + shift, q[1]]).sort(byPair).slice(0, CUT_MAX); if (l.length) cut[k] = l; }
       if (Object.keys(cut).length) out.cut = cut;
     }
   }
