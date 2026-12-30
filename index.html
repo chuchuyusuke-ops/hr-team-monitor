@@ -2889,7 +2889,7 @@ async function sendKept(s, me, live, mine, hold) {
   const near = isBack(s) && !hold ? verOf(s) - 60000 : 0, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
   let ok = true, room = true;
   for (const k of s.kept) {
-    const p = plain(k), g = sig(p);
+    const p = setNote(plain(k), noteOf(k)), g = sig(p);   // メモの時刻を決めておく：送る名前（時刻）が変わっても、同じ中身だと分かるように
     if (covers(me, p, mine) === "yes") continue;   // あとから届いた確かな版で、食い違いがなくなった
     left.push(k);
     const same = live.filter((x) => cloud.seen.get(x.name)?.sig === g), at = same.find((x) => x.t > near);
@@ -2901,14 +2901,14 @@ async function sendKept(s, me, live, mine, hold) {
       if (hold) continue;   // もう送ってあるかもしれない（名前は本体の版で変わる）：iCloud の版を全部読んでから決める
       t = verOf(s) - 1;
     }
-    while (cloud.seen.has(`${s.id}__${t}.json`)) t--;   // 別の中身のファイルがある名前は使わない
+    while (cloud.seen.has(`${s.id}__${t}.json`) || broken(`${s.id}__${t}.json`, k)) t--;   // 別の中身のファイル・こわれていて読めないファイルがある名前は使わない
     const name = `${s.id}__${t}.json`;
     if (t <= goneAt(s.id)) { room = false; continue; }   // 前の削除の印と本体の間に、使える時刻が残っていない
     if (used.has(name)) continue;   // まだ読んでいない同じ名前がある：読んで確かめるまで待つ
     used.add(name);
     // 前の版のアプリは、いちばん新しいファイルのほかを片づけてしまう：送っても片づけられるくり返しなら、間をあける（送って確かめられるまで、手元に残る）
     if (Date.now() - (cloud.sent.get(name) || 0) < 3000 || tooOften(`${s.id}|${g}`, g)) continue;
-    cloudPut(k, t);
+    cloudPut(p, t);
   }
   if (left.length === s.kept.length) return { s, ok, room };
   const n = { ...s, kept: left }; if (!left.length) delete n.kept;
