@@ -406,6 +406,28 @@ for (const seed of [11, 12, 13, 14, 15, 16]) test(`【乱数3】3台・時計の
   const l = []; for (const p of ps) l.push((await db(p))[0]); for (const s of l) { eq(col(s), truth, "心拍 " + log.join(" ")); eq(s.memo, l[0].memo, "メモ " + log.join(" ")); eq(!!s.lost, false, "一部なしの印"); } eq(Object.keys(files).length, 1, "ファイルの数 " + log.join(" ")); for (const p of ps) eq(p.errs, [], "JSエラー");
 });
 
+// ---- 決められない競合：どの手順のあとでも、3つの原本がどこか（どれかの端末か iCloud）に必ず残っている ----
+for (const seed of [21, 22, 23, 24, 212, 220]) test(`【乱数4】2台・決められない競合・通信と保存の失敗・再起動・復元（${seed}）→ 原本が一度も失われず、最後は2台とも同じで、ファイルも増え続けない`, async (b, u) => {
+  let x = seed * 104729; const rnd = (n) => (x = (x * 48271) % 2147483647) % n, log = [];
+  const org = [[155, 114, 120], [168, 114, 112], [150, null, 131]], v = org.map((h, i) => rec({ A: h }, { end: ID + 63000, updatedAt: ID + 66000 + i * 2000, ...(i === 2 ? { lost: true } : {}) })); let files = { [fname(v[2])]: J(v[2]) };
+  const ps = [await boot(b, u, { db: [v[0]] }), await boot(b, u, { db: [v[1]] })]; for (const p of ps) { await p.evaluate(() => { G.strict = true; document.querySelector("#cloudBtn").click(); }); await run(p, 60); }
+  const put = (p) => p.evaluate((f) => { G.files = f; }, files), take = async (p) => { files = await p.evaluate(() => G.files); }, share = async (p, n = 1) => { await put(p); await sync(p, n); await take(p); };
+  const alive = async () => { const all = Object.values(files).filter(Boolean); for (const p of ps) all.push(...(await db(p)).map((s) => J(s))); const h = all.flatMap(hearts).map(J); org.forEach((o, i) => yes(h.includes(J(o)), `原本${i + 1}がどこにもない（${log.join(" ")}）`)); };
+  for (let i = 0; i < 14; i++) {
+    const w = rnd(2), p = ps[w], act = rnd(7); log.push("AB"[w] + act); await p.clock.runFor(1000 + rnd(3000));
+    if (act === 0) { await p.evaluate(([k, n]) => { fail[k] = n; }, [["get", "put", "getAll"][rnd(3)], 1 + rnd(2)]); await share(p); await p.evaluate(() => { fail = {}; }); }
+    if (act === 1) { await p.evaluate((n) => { G.failPut = n; }, 1 + rnd(3)); await share(p, 2); await p.evaluate(() => { G.failPut = 0; }); }
+    if (act === 2) { await put(p); await p.evaluate(() => list()); await p.waitForTimeout(rnd(10)); await reload(p); await take(p); }   // 同期の途中で閉じる
+    if (act === 3) { await p.evaluate((n) => { G.badGet = Object.keys(G.files).filter((_, i) => i % 2 === n); }, rnd(2)); await share(p, 2); await p.evaluate(() => { G.badGet = []; }); }
+    if (act === 4) { await p.evaluate(() => { G.up = false; }); await share(p, 2); await p.evaluate(() => { G.up = true; }); }
+    if (act === 5) await share(p, 2);
+    if (act === 6) { const l = await db(p); await p.evaluate(async (l) => { await idb(l); }, l); await share(p, 3); }
+    await alive();
+  }
+  const settle = async (n) => { for (let i = 0; i < n; i++) for (const p of ps) { await share(p); await p.clock.runFor(1500); } }; for (const p of ps) await run(p, 6000); await settle(6); await alive(); const n = Object.keys(files).sort(); await settle(4);
+  eq(Object.keys(files).sort(), n, "落ち着いたあとのファイル " + log.join(" ")); yes(n.length <= 4, "ファイルの数 " + n.length); const [a, c] = [(await db(ps[0]))[0], (await db(ps[1]))[0]]; eq(col(a), col(c), "2台の心拍 " + log.join(" ")); for (const s of [a, c]) eq(s.kept, undefined, "送り終わったあとの控え"); for (const o of org) yes(Object.values(files).some((j) => J(col(JSON.parse(j))) === J(o)), "iCloud に原本がない " + J(o)); for (const p of ps) eq(p.errs, [], "JSエラー");
+});
+
 (async () => {
   const html = fs.readFileSync(PAGE, "utf8"), key = 'const NATIVE = location.protocol === "hrapp:" &&'; if (!html.includes(key)) throw new Error("アプリ判定の行が見つからない");
   const app = html.replace(key, "const NATIVE ="), srv = http.createServer((q, r) => { if (q.url.split("?")[0] !== "/") { r.statusCode = 404; return r.end(); } r.setHeader("content-type", "text/html; charset=utf-8"); r.end(q.url.includes("?web") ? html : app); }).listen(0, "127.0.0.1");
