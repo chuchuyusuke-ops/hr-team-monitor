@@ -22,8 +22,8 @@ function fake() {
   window.add = (id) => { G.dev[id] = { link: 0, on: true }; state(id); };
   window.cutJoin = (id) => { const x = G.dev[id]; (x.ends = x.ends || []).push([x.link, Date.now()]); x.link++; x.on = false; state(id); x.on = true; state(id); };
   window.hr = (id, bpm, quiet) => { const x = G.dev[id], t = Date.now(); if (G.cur) G.recs[G.cur].push([t, id, bpm, x.link]); if (!quiet) send({ type: "hr", id, bpm, contact: true, rr: [], link: x.link, seq: G.seq, t }, 0); };
-  window.answer = () => { const a = G.asks[G.asks.length - 1], r = G.recs[a[0]]; window.__nativeHR(JSON.parse(JSON.stringify({ type: "samples", since: a[0], seq: a[1], known: !!r, samples: r || [], ...(G.log ? { cuts: G.log } : {}) }))); };
-  window.list = () => window.__nativeHR({ type: "cloud", state: "ready", items: Object.keys(G.files).map((n) => { const m = /^(\d+)__(\d+)\.(json|del)$/.exec(n); return { id: m[1], t: m[2], del: m[3] === "del", name: n, up: G.up }; }) });
+  window.answer = () => { const a = G.asks[G.asks.length - 1], r = G.recs[a[0]]; window.__nativeHR(JSON.parse(JSON.stringify({ type: "samples", since: a[0], seq: a[1], known: !!r, samples: r || [], ...(G.log ? { cuts: G.log } : {}), ...(G.cutsLost ? { cutsLost: true } : {}), ...(G.end ? { end: G.end } : {}) }))); };
+  window.list = () => window.__nativeHR({ type: "cloud", state: "ready", items: Object.keys(G.files).map((n) => { const m = /^(\d+)__(\d+)\.(json|del)$/.exec(n); return { id: m[1], t: m[2], del: m[3] === "del", name: n, up: G.up, ...(G.mod ? { mod: G.mod[n] || 1 } : {}) }; }) });
   window.file = (s) => { G.files[`${s.id}__${s.updatedAt}.json`] = JSON.stringify(s); };
   window.webkit = { messageHandlers: { hr: { postMessage: (m) => {
     if (m.cmd === "sync") { G.seq = m.seq; send({ type: "bt", state: "poweredOn" }); if (G.cuts) for (const id in G.dev) state(id); }
@@ -32,7 +32,7 @@ function fake() {
     if (m.cmd === "recStop") { G.cur = null; G.recs[m.id] = G.recs[m.id].filter((x) => x[0] <= m.end); }
     if (m.cmd === "recDone") { delete G.recs[m.id]; G.done.push(m.id); }
     if (m.cmd === "cloudStart") setTimeout(list, 5);
-    if (m.cmd === "cloudGet") { G.gets.push(m.name); if (!G.holdGet) setTimeout(() => window.__nativeHR(G.files[m.name] && !G.failGet && !G.badGet.includes(m.name) ? { type: "cloudItem", name: m.name, json: G.files[m.name] } : { type: "cloudItemFailed", name: m.name }), 5); }
+    if (m.cmd === "cloudGet") { G.gets.push(m.name); (G.reqs = G.reqs || []).push(m); if (!G.holdGet) setTimeout(() => window.__nativeHR(G.files[m.name] && !G.failGet && !G.badGet.includes(m.name) ? { type: "cloudItem", name: m.name, json: G.files[m.name], req: m.req } : { type: "cloudItemFailed", name: m.name, req: m.req }), 5); }
     if (m.cmd === "cloudPut") { const n = `${m.id}__${m.t}.json`, no = G.failPut > 0, other = G.strict && G.files[n] !== undefined && G.files[n] !== m.json; G.tries = [...(G.tries || []), n]; if (no) G.failPut--; if (no || other) setTimeout(() => window.__nativeHR({ type: "cloudWriteFailed", name: n, exists: other }), 5); else { G.files[n] = m.json; G.puts.push(n); } }
     if (m.cmd === "cloudDel") G.files[`${m.id}__${m.t}.del`] = "";
     if (m.cmd === "cloudRemove") { delete G.files[m.name]; G.removed.push(m.name); }
@@ -426,6 +426,304 @@ for (const seed of [21, 22, 23, 24, 212, 220]) test(`【乱数4】2台・決め�
   }
   const settle = async (n) => { for (let i = 0; i < n; i++) for (const p of ps) { await share(p); await p.clock.runFor(1500); } }; for (const p of ps) await run(p, 6000); await settle(6); await alive(); const n = Object.keys(files).sort(); await settle(4);
   eq(Object.keys(files).sort(), n, "落ち着いたあとのファイル " + log.join(" ")); yes(n.length <= 4, "ファイルの数 " + n.length); const [a, c] = [(await db(ps[0]))[0], (await db(ps[1]))[0]]; eq(col(a), col(c), "2台の心拍 " + log.join(" ")); for (const s of [a, c]) eq(s.kept, undefined, "送り終わったあとの控え"); for (const o of org) yes(Object.values(files).some((j) => J(col(JSON.parse(j))) === J(o)), "iCloud に原本がない " + J(o)); for (const p of ps) eq(p.errs, [], "JSエラー");
+});
+
+// ======== 第9回レビュー ①〜⑪ ========
+const LSK = (k) => `hrTeamMonitor.${k}.v1`;
+const lsFail = (p, k) => p.evaluate((k) => { window.lsFail = k; }, k);
+const files = async (p, id = ID) => Object.entries((await G(p)).files).filter(([n]) => n.startsWith(id + "__"));
+const lives = async (p, id = ID) => (await files(p, id)).filter(([n]) => n.endsWith(".json")).map(([, j]) => JSON.parse(j));
+const wait = async (p, ms) => { while (ms > 0) { const k = Math.min(ms, 5000); await run(p, k); ms -= k; } };
+const one = async (p) => { const l = await db(p); eq(l.length, 1, "手元の件数"); return l[0]; };
+const nPh = (s) => (s.photos || []).length;
+const h63 = (s) => (J(col(s)) === J(up(63)) ? "63行" : col(s));   // 63行がそろっているか（長い数字の並びを、知らせに出さない）
+const swap = async (ps, n = 1, gap = 0) => { for (let i = 0; i < n; i++) for (const p of ps) { await p.evaluate((f) => { G.files = f; }, ps.files || {}); await sync(p, 1); ps.files = await p.evaluate(() => G.files); if (gap) await p.clock.runFor(gap); } };
+const steady = async (ps, what = "") => { const a = Object.keys(ps.files).sort(); let sent = 0; for (const p of ps) sent -= (await G(p)).puts.length; await swap(ps, 5, 1500); for (const p of ps) sent += (await G(p)).puts.length; eq([Object.keys(ps.files).sort(), sent], [a, 0], "そろったあとのファイルと送信数 " + what); };
+
+// ---- ①：復元した原本の退避が終わるまで、保護を外さない ----
+async function v1(b, u, o = {}) {
+  const p = await boot(b, u); await restore(p, [r2a]); await p.evaluate(() => document.querySelector("#restoreDlg").close()); await p.evaluate((s) => file(s), r2b);
+  await p.evaluate(() => { G.failPut = 1e6; }); await cloudOn(p); await sync(p, 6); eq((await G(p)).puts.length, 0, "送れた数"); yes(await someHas(p, [155, 114]), "155の原本がない");
+  if (o.re) await reload(p, { failPut: 1e6 });
+  await delFile(p, ID + 75000); await sync(p, 3); yes(await someHas(p, [155, 114]), "削除の印のあとに、155の原本がない"); eq((await db(p)).length, 1, "削除の印のあとの件数");
+  if (o.re) await reload(p, { failPut: 1e6 }); await sync(p, 2); yes(await someHas(p, [155, 114]), "155の原本がない"); return p;
+}
+for (const re of [0, 1]) test(`【①】復元した155の原本の退避に失敗したまま${re ? "再起動をはさんで" : ""}、遅れた削除の印が届く → 155も70秒版も残り、送れたら両方が iCloud に残る`, async (b, u) => {
+  const p = await v1(b, u, { re }); await p.evaluate(() => { G.failPut = 0; }); await run(p, 3500); await sync(p, 8); const s = await one(p), h = (await lives(p)).map((x) => J(col(x)));
+  yes(h.includes(J([155, 114])) && h.includes(J([168, 114, 112])), "iCloud に原本がそろっていない " + h); eq([s.kept, s.back], [undefined, undefined], "確かめたあとの控えと印"); yes(!(await files(p)).some(([n]) => n.endsWith(".del")), "前の削除の印が残っている"); await run(p, 3500); await quiet(p);
+  await delFile(p, (await one(p)).updatedAt + 60000); await sync(p, 3); eq([(await db(p)).length, (await lives(p)).length], [0, 0], "全部確かめたあとの、意図した削除"); eq(p.errs, [], "JSエラー"); });
+test("【①】原本を送ったが送り終わっていない（up=false）間も、保護を外さない", async (b, u) => {
+  const p = await boot(b, u); await restore(p, [r2a]); await p.evaluate((s) => file(s), r2b); await p.evaluate(() => { G.up = false; }); await cloudOn(p); await sync(p, 6); await p.evaluate((n) => { for (const k in G.files) if (k !== n) delete G.files[k]; }, fname(r2b)); await delFile(p, ID + 75000); await sync(p, 3); yes(await someHas(p, [155, 114]), "155の原本がない"); await p.evaluate(() => { G.up = true; }); await run(p, 3500); await sync(p, 8); const h = (await lives(p)).map((x) => J(col(x))); yes(h.includes(J([155, 114])) && h.includes(J([168, 114, 112])), "iCloud に原本がそろっていない " + h); await quiet(p); });
+test("【①】原本の1回目の送信だけ失敗し、本体は確かめられた → 原本を確かめるまで復元の印が残る", async (b, u) => {
+  const p = await boot(b, u); await restore(p, [r2a]); await p.evaluate((s) => file(s), r2b); await p.evaluate(() => { G.failPut = 1; }); await cloudOn(p); await sync(p, 1); if (((await db(p))[0].kept || []).length) yes(await p.evaluate((k) => JSON.parse(localStorage[k] || "[]").length, LSK("cloudRestored")), "原本が残っているのに、復元の印が外れた"); await run(p, 3500); await sync(p, 6); eq((await one(p)).kept, undefined, "控え"); eq(await p.evaluate((k) => localStorage[k] || "[]", LSK("cloudRestored")), "[]", "確かめたあとの復元の印"); });
+test("【①】対照：競合のない復元は、確かめたらすぐ保護が外れ、あとの削除が効く", async (b, u) => {
+  const p = await boot(b, u); await restore(p, [r2a]); await cloudOn(p); await sync(p, 4); await delFile(p, ID + 75000); await sync(p, 2); eq((await db(p)).length, 0, "件数"); });
+test("【①】退避が残っている間に、この端末で消したら消える", async (b, u) => {
+  const p = await v1(b, u); await open(p); await p.evaluate(() => document.querySelector("#rvDel").click()); await run(p, 200); await p.evaluate(() => { G.failPut = 0; }); await run(p, 3500); await sync(p, 5); eq([(await db(p)).length, (await lives(p)).length], [0, 0], "件数"); });
+
+// ---- ②：待機情報・切断の時刻の、片方だけの保存失敗 ----
+// n1 と同じ流れ。A は 8.10 秒に168 → 8.30 秒に切断・再接続（知らせは止めておく）→ 9.10 秒の行 → 9.12 秒に停止。real：新しい接続の実測 [時刻, 心拍]（iPhone 側だけが受け取る）
+async function v2(b, base, o = {}) {
+  const p = await boot(b, base); await p.evaluate(() => { add("A"); add("B"); });
+  await p.clock.runFor(1100); await p.clock.runFor(await p.evaluate(() => 1000 - (Date.now() - tickAt) % 1000 + 900));
+  await p.evaluate(() => { window.t0 = Date.now(); document.querySelector("#recBtn").click(); });
+  const at = async (ms) => { const n = await p.evaluate(() => Date.now() - t0); if (ms > n) await p.clock.runFor(ms - n); };
+  for (let i = 0; i < 9; i++) { await at(i * 1000 + 50); await p.evaluate((i) => { if (i < 8) hr("A", 160 + i); hr("B", 120 + i); }, i); }
+  await at(8100); await p.evaluate(() => hr("A", 168)); await at(8300); await p.evaluate((keep) => { G.cuts = false; if (!keep) cutJoin("A"); }, !!o.keep);
+  const real = async (ms) => { for (const [t, v] of o.real || []) if (t < 9105 === ms < 9105) { await at(t); await p.evaluate((v) => hr("A", v, true), v); } };
+  await real(8800); await at(9101); await p.waitForTimeout(60); await real(9110);
+  await at(9120); await p.evaluate((o) => { G.hold = true; if (o.ls) window.lsFail = "hrTeamMonitor.pulls.v1"; if (o.put) fail.put = o.put; document.querySelector("#recBtn").click(); }, o);
+  await p.waitForTimeout(80);
+  if (o.after) { await at(9300); await p.evaluate((v) => { const x = G.dev.A; for (const k in G.recs) if (o_after(k)) G.recs[k].push([Date.now(), "A", v, x.link]); function o_after() { return true; } }, o.after); }
+  await at(9400); await p.waitForTimeout(40); eq((await G(p)).done.length, 0, "確定前の控えの片づけ");
+  p.t0 = await p.evaluate(() => t0); return p;
+}
+const ends = (p, log) => p.evaluate((log) => { G.log = log ? Object.fromEntries(Object.entries(G.dev).map(([k, x]) => [k, x.ends || []])) : null; for (const k in G.dev) G.dev[k] = { link: 0, on: true }; }, log);   // アプリごと閉じた
+async function v2end(p, want, o = {}) {
+  const s = await one(p), g = await G(p); eq([col(s)[8], col(s)[9]], [167, want], "A の8・9秒"); eq(col(s, "B").slice(8, 10), [128, "b" in o ? o.b : 128], "B の8・9秒"); eq(col(s, "B").slice(0, 8), up(8, 120), "B の0〜7秒"); eq(col(s).slice(0, 8), up(8, 160), "A の0〜7秒"); eq(col(s).length, 10, "行の数");
+  yes(!s.pullTo && !s.pull && !s.live, "確定していない"); eq([g.left, g.done.length], [0, 1], "控えの残りと、片づけの回数"); eq(!!s.lost, !!o.lost, "一部なしの印"); eq(p.errs, [], "JSエラー"); return s;
+}
+for (const [w, o] of [["localStorage だけ", { ls: 1 }], ["DBだけ", { put: 1 }], ["両方", { ls: 1, put: 1e6 }], ["どちらも正常（対照）", {}]])
+  for (const [n, r, want] of [["実測155あり", { real: [[8800, 155]] }, 155], ["実測なし", {}, null], ["接続継続", { keep: 1 }, 168]]) for (const app of [0, 1])
+    test(`【②】停止時の保存の失敗：${w}・${n}・${app ? "アプリごと閉じる" : "画面だけ読み直す"} → A の9秒は ${want}（「きろく」を開かなくても確定する）`, async (b, u) => { const p = await v2(b, u, { ...o, ...r }); if (app) await ends(p, true); await reload(p); await wait(p, 12000); await v2end(p, want); });
+test("【②】待機情報の localStorage だけ失敗し、再起動のあとの確定にも3回失敗 → 控えを片づけず、直ったら155で確定する", async (b, u) => { const p = await v2(b, u, { ls: 1, real: [[8800, 155]] }); await ends(p, true); await reload(p); await p.evaluate(() => { fail.put = 3; }); await wait(p, 60000); await v2end(p, 155); });
+test("【②】起動時に取り込み待ちを探す読み込みが失敗しても、あとで見つけて確定する", async (b, u) => { const p = await v2(b, u, { ls: 1, real: [[8800, 155]] }); await ends(p, true); await p.evaluate(() => keep()); await p.addInitScript(() => { window.fail.get = 2; const c = IDBObjectStore.prototype.openCursor; let n = 2; if (c) IDBObjectStore.prototype.openCursor = function (...a) { const r = c.apply(this, a); if (n-- > 0) this.transaction.abort(); return r; }; }); await p.reload(); await wait(p, 40000); await v2end(p, 155); });
+// iPhone 側の「切断の時刻」が、写しも含めて全部なくなった：A も B も、最後の行が使い回しかどうかを決められない。値を確定させず、控え（guess）に残して「一部の心拍なし」とする
+for (const [n, r, want] of [["実測155あり", { real: [[8800, 155]] }, 155], ["実測なし", {}, null]]) test(`【②】切断の時刻が全部なくなった・${n} → 168を確定しない（${want}・一部の心拍なし）。決められない行の値は、記録の中に控えておく`, async (b, u) => { const p = await v2(b, u, r); await ends(p, false); await reload(p, { cutsLost: true }); await wait(p, 12000); const s = await v2end(p, want, { lost: 1, b: null }); eq((s.guess || []).map((h) => [h.k, h.off, h.v]), [["ble:A", 9, 168], ["ble:B", 9, 128]].slice(want ? 1 : 0), "控えておいた値"); });
+test("【②】心拍の控えのファイルだけがない（切断の時刻はある）→ 168を残さず、空欄と「一部の心拍なし」", async (b, u) => { const p = await v2(b, u, { real: [[8800, 155]] }); await ends(p, true); await p.evaluate(() => { G.recs = {}; }); await reload(p); await wait(p, 12000); const s = await one(p); eq([col(s)[8], col(s)[9], !!s.lost], [167, null, true], "A の8・9秒"); eq(col(s, "B").slice(8, 10), [128, 128], "B の8・9秒"); });
+test("【②】前の版の控え（切断の時刻なし・待機情報なし）は、これまでどおり取り込む", async (b, u) => { const p = await boot(b, u, { db: [rec({ A: [90, 91] }, { pullTo: ID + 4000, end: ID + 4000 })] }); await p.evaluate(([id]) => { G.recs[id] = [2, 3, 4].map((i) => [id + i * 1000, "A", 90 + i, 0]); }, [ID]); await reload(p); await wait(p, 6000); const s = await one(p); eq([col(s), !!s.lost, !!s.pullTo], [up(5), false, false], "心拍"); });
+test("【②】前に調べた所の目印が、進んだ時計で付いていても（未来の記録が混ざる）、取り込み待ちを見つけて確定する", async (b, u) => { const p = await v2(b, u, { ls: 1, real: [[8800, 155]] }); await ends(p, true); await p.evaluate(() => { localStorage.setItem("hrTeamMonitor.scanned.v1", String(Date.now() + 90 * 864e5)); }); await reload(p); await wait(p, 12000); await v2end(p, 155); });
+test("【②】待機情報を DB と localStorage の両方に書いても、画面のデータとバックアップには余分な項目を出さない", async (b, u) => { const p = await v2(b, u, { real: [[8800, 155]] }); await p.evaluate(() => { window.shared = null; const h = webkit.messageHandlers.hr, f = h.postMessage; h.postMessage = (m) => { if (m.cmd === "share") window.shared = m.text; f(m); }; }); await p.evaluate(() => document.querySelector('#tabs [data-v=review]').click()); await run(p, 100); await p.evaluate(() => document.querySelector("#bkOut").click()); await run(p, 100); const o = JSON.parse(await p.evaluate(() => shared)); eq(o.sessions.map((s) => [!!s.pull, !!s.live, !!s.guess]), [[false, false, false]], "バックアップの余分な項目"); });
+
+// ---- ③：確定したあとで、切断が分かる ----
+const lateCut = async (p, o = {}) => { await reload(p, { cuts: false, ...o }); await run(p, 6000); eq((await G(p)).done.length, 1, "先に確定していない"); };
+const tell = (p) => p.evaluate(() => { G.cuts = true; state("A"); state("B"); });
+for (const v of [155, 168]) for (const when of ["late", "first", "app"]) test(`【③-A】行のすぐあと（9.11秒）に新しい接続で${v}を実測・切断は${{ late: "確定のあとに分かる", first: "先に分かっている", app: "控えの時刻で分かる" }[when]} → ${v}を残す`, async (b, u) => {
+  const p = await v2(b, u, { real: [[9110, v]] }); if (when === "app") { await ends(p, true); await reload(p); } else if (when === "first") await reload(p); else { await lateCut(p); await tell(p); await p.clock.runFor(500); await tell(p); } await wait(p, 12000); await v2end(p, v); });
+test("【③-A】停止より後（9.30秒）の心拍は入れない", async (b, u) => { const p = await v2(b, u, { after: 171 }); await lateCut(p); await tell(p); await wait(p, 12000); await v2end(p, null); });
+test("【③-A】停止より後の心拍があっても、停止前の155を使う", async (b, u) => { const p = await v2(b, u, { real: [[9110, 155]], after: 171 }); await lateCut(p); await tell(p); await wait(p, 12000); await v2end(p, 155); });
+for (const k of ["get", "put"]) for (const n of [1, 3]) for (const re of [0, 1]) test(`【③-B】遅れた切断の知らせの直前に、DBの${k === "get" ? "読み込み" : "書き込み"}が${n}回失敗${re ? "したまま再起動" : "・同じ知らせがさらに2回"} → やり直して空欄になる`, async (b, u) => {
+  const p = await v2(b, u); await lateCut(p); await p.evaluate(([k, n]) => { fail[k] = n; }, [k, re ? 1e6 : n]); await tell(p); if (re) { await run(p, 400); await ends(p, false); await reload(p); } else for (let i = 0; i < 2; i++) { await run(p, 500); await tell(p); } await wait(p, 42000); await v2end(p, null); });
+test("【③-B】切断の知らせが何度届いても、版は増えない", async (b, u) => { const p = await v2(b, u); await lateCut(p); await tell(p); await wait(p, 6000); const a = (await one(p)).updatedAt; for (let i = 0; i < 5; i++) { await tell(p); await run(p, 500); } await wait(p, 6000); const s = await v2end(p, null); eq(s.updatedAt, a, "更新時刻"); });
+test("【③-B】直した内容は、先に iCloud に送っていた168の版に戻されない", async (b, u) => { const p = await v2(b, u); await p.evaluate(() => { localStorage.setItem("hrTeamMonitor.cloud.v1", "on"); }); await lateCut(p); await sync(p, 4); const id = (await one(p)).id; await tell(p); await run(p, 600); await sync(p, 6); await v2end(p, null); const l = await lives(p, id); eq(l.map((s) => col(s)[9]), [null], "iCloud の9秒"); await quiet(p); });
+test("【③-C】控えなしで確定したあとに切断が分かる → 空欄と「一部の心拍なし」", async (b, u) => { const p = await v2(b, u); await p.evaluate(() => { G.recs = {}; }); await lateCut(p); await tell(p); await wait(p, 12000); const s = await v2end(p, null, { lost: 1 }); yes(!s.stopped || s.lost, "確定した欠測として扱っている"); });
+test("【③-C】控えなしの空欄は、ほかの端末の確定した155に置きかわり、168には戻らない", async (b, u) => { const p = await v2(b, u); await p.evaluate(() => { G.recs = {}; localStorage.setItem("hrTeamMonitor.cloud.v1", "on"); }); await lateCut(p); await sync(p, 4); await tell(p); await run(p, 600); await sync(p, 6); let s = await one(p); eq(col(s)[9], null, "送ってあった168に戻った");
+  const { kept, guess, mix, lost, ...x } = s; await p.evaluate((s) => file(s), { ...x, hr: { ...x.hr, "ble:A": [...col(x).slice(0, 9), 155] }, stopped: p.t0 + 9120, updatedAt: x.updatedAt + 5000 }); await sync(p, 6); s = await one(p); eq([col(s)[9], !!s.lost], [155, false], "確定した155"); await quiet(p); });
+test("【③】対照：接続が続いていれば、同じ知らせが何度来ても168のまま", async (b, u) => { const p = await v2(b, u, { keep: 1 }); await lateCut(p); for (let i = 0; i < 3; i++) { await tell(p); await run(p, 500); } await wait(p, 12000); await v2end(p, 168); });
+test("【③】記録を開いている間に補正しても、画面・DB・iCloud がそろう", async (b, u) => { const p = await v2(b, u); await p.evaluate(() => { localStorage.setItem("hrTeamMonitor.cloud.v1", "on"); }); await lateCut(p); await sync(p, 3); await open(p); await type(p, "メモ"); await tell(p); await run(p, 200); await blur(p); await run(p, 300); await sync(p, 6); const s = await v2end(p, null); eq(s.memo, "メモ", "メモ"); const [f] = await lives(p, s.id); eq([f.memo, col(f)[9]], ["メモ", null], "iCloud"); });
+
+// ---- ④：写真を読み込んでいる間に、同じ記録を開き直してメモを直す ----
+const back = async (p) => { await p.evaluate(() => document.querySelector("#rvBack").click()); await run(p, 80); };
+const reopen = async (p) => { await back(p); await p.evaluate(() => document.querySelectorAll(".sess")[0].click()); await run(p, 60); };
+const full4 = async (p, memo, n) => { const s = (await db(p)).find((x) => x.id === ID), l = await lives(p); eq([h63(s), s.memo, nPh(s)], ["63行", memo, n], "手元"); eq(l.map((x) => [h63(x), x.memo, nPh(x)]), [["63行", memo, n]], "iCloud"); return s; };
+test("【④】写真の読み込み中に同じ記録を開き直し、メモを直して保存 → 新しいメモ・写真1枚・63行がそろい、画面も同じ", async (b, u) => {
+  const p = await pick(b, u); await reopen(p); await type(p, "新しい文"); await blur(p); await run(p, 150); await sync(p, 2); eq((await db(p)).find((x) => x.id === ID).memo, "新しい文", "写真の前のメモ"); await phEnd(p);
+  await full4(p, "新しい文", 1); eq(await p.evaluate(() => [document.querySelector("#memoText").value, document.querySelectorAll("#memoPhotos .ph").length]), ["新しい文", 1], "画面"); eq(await mark(p), "保存しました ✓", "表示"); await quiet(p); eq(p.errs, [], "JSエラー"); });
+test("【④】写真の読み込み中に開き直し、書いている途中で写真が終わる → 書きかけも写真も残る", async (b, u) => {
+  const p = await pick(b, u); await reopen(p); await type(p, "書きかけ"); await p.evaluate(() => phDone()); await run(p, 200); eq(await p.evaluate(() => document.querySelector("#memoText").value), "書きかけ", "画面の文"); await blur(p); await wait(p, 6000); await sync(p, 3); await full4(p, "書きかけ", 1); });
+test("【④】写真の読み込み中に、開き直してメモを直し、一覧に戻る → 新しいメモと写真", async (b, u) => {
+  const p = await pick(b, u); await reopen(p); await type(p, "新しい文"); await blur(p); await run(p, 150); await back(p); await phEnd(p); await full4(p, "新しい文", 1); });
+test("【④】開き直して直したメモの保存に失敗している間に写真が終わる → やり直しで両方残る・先に成功と出さない", async (b, u) => {
+  const p = await pick(b, u); await reopen(p); await p.evaluate(() => { fail.get = 3; }); await type(p, "新しい文"); await blur(p); await run(p, 100); await p.evaluate(() => phDone()); await run(p, 80); yes(!/保存しました/.test(await mark(p)), "失敗しているのに「" + await mark(p) + "」"); await wait(p, 20000); await sync(p, 3); await full4(p, "新しい文", 1); eq(await mark(p), "保存しました ✓", "やり直したあとの表示"); });
+test("【④】別の記録を開いている間に写真が終わっても、開いている記録に「保存しました」と出さない", async (b, u) => {
+  const p = await pick(b, u); await back(p); await p.evaluate(() => document.querySelectorAll(".sess")[1].click()); await run(p, 60); await phEnd(p); eq(await mark(p), "", "別の記録の表示"); await full4(p, "一", 1); });
+test("【④】写真の読み込み中に、ほかの端末の新しいメモが届いて画面が作り直される → 新しいメモと写真", async (b, u) => {
+  const p = await pick(b, u); await p.evaluate((s) => file(s), { ...full, memo: "ほかの端末", updatedAt: ID + 90000 }); await sync(p, 3); await phEnd(p); await full4(p, "ほかの端末", 1); eq(await p.evaluate(() => [document.querySelector("#memoText").value, document.querySelectorAll("#memoPhotos .ph").length]), ["ほかの端末", 1], "画面"); });
+
+// ---- ⑤：復元の印・下書きの書き込み失敗 ----
+for (const re of [0, 1]) test(`【⑤-A】復元の印の localStorage への保存だけ失敗 → ${re ? "再起動のあと" : "そのまま"}、7秒先の削除の印が届いても63行が残る`, async (b, u) => {
+  const p = await boot(b, u); await lsFail(p, LSK("cloudRestored")); await restore(p, [full]); await p.evaluate(() => { G.failPut = 1e6; }); await cloudOn(p); await sync(p, 2); if (re) await reload(p, { failPut: 1e6 }); await delFile(p, NOW + 12000); await sync(p, 3); eq(h63(await one(p)), "63行", "削除の印のあと");
+  await p.evaluate(() => { G.failPut = 0; }); await run(p, 3500); await sync(p, 5); const s = await one(p); eq([h63(s), s.back], ["63行", undefined], "手元"); eq((await lives(p)).map((x) => [h63(x), "back" in x]), [["63行", false]], "iCloud"); await quiet(p); await delFile(p, s.updatedAt + 5000); await sync(p, 2); eq((await db(p)).length, 0, "確かめたあとの、新しい削除"); });
+test("【⑤-A】復元の保存（DB）に失敗したら、印も残さず、復元できなかったと知らせる", async (b, u) => { const p = await boot(b, u); await p.evaluate(() => { fail.put = 1; }); await restore(p, [full]); eq((await db(p)).length, 0, "件数"); yes(/保存できませんでした/.test(await p.evaluate(() => document.querySelector("#rsBody").textContent)), "知らせがない"); eq(await p.evaluate((k) => localStorage[k] || "[]", LSK("cloudRestored")), "[]", "復元の印"); await restore(p, [full]); eq((await db(p)).length, 1, "もう一度戻した件数"); });
+const v5 = async (b, u) => { const p = await boot(b, u, { db: [{ ...full, memo: "元の文" }] }); await open(p); return p; };
+const said = (p) => p.evaluate(() => (document.querySelector("#toast")?.textContent || "") + "｜" + (document.querySelector("#memoWarn")?.innerText || ""));
+for (const [n, f] of [["1回", { get: 1 }], ["続けて", { get: 1e6 }], ["書き込みが1回", { put: 1 }]]) test(`【⑤-B】メモの保存（DB・${n}）と下書きの localStorage に同時に失敗 → 別の保存先に残し、再起動しても戻る`, async (b, u) => {
+  const p = await v5(b, u); await lsFail(p, LSK("memoDrafts")); await p.evaluate((f) => { fail = f; }, f); await type(p, "新しい文"); await blur(p); await run(p, 150); await reload(p); await wait(p, 12000); const s = await one(p); eq([h63(s), s.memo], ["63行", "新しい文"], "再起動のあと"); await reload(p); await wait(p, 6000); eq((await one(p)).memo, "新しい文", "もう一度開いても"); });
+test("【⑤-B】どこにも残せないときは「残っています」と言わず、閉じると消えることと、写しかたを知らせる。直ったら自動で保存する", async (b, u) => {
+  const p = await v5(b, u); await lsFail(p, LSK("memoDrafts")); await p.evaluate(() => { fail = { get: 1e6, put: 1e6 }; }); await type(p, "新しい文"); await blur(p); await run(p, 200); let t = await said(p); yes(!/残っています/.test(t) && /消え/.test(t) && /コピー/.test(t), "知らせ " + t); yes(!/保存しました/.test(await mark(p)), "表示 " + await mark(p)); eq(await p.evaluate(() => { const e = document.querySelector("#memoText"); return [e.value, e.disabled || e.readOnly]; }), ["新しい文", false], "文を写せる");
+  await reopen(p); t = await said(p); yes(/消え/.test(t) && /コピー/.test(t), "開き直したときの知らせ " + t); eq(await p.evaluate(() => document.querySelector("#memoText").value), "新しい文", "開き直した文"); await p.evaluate(() => { fail = {}; window.lsFail = null; }); await wait(p, 12000); eq((await one(p)).memo, "新しい文", "直ったあと"); eq(await mark(p), "保存しました ✓", "直ったあとの表示"); yes(!/消え/.test((await said(p)).split("｜")[1]), "知らせが残っている"); });
+test("【⑤-B】対照：下書きを残せたときは、これまでどおり「残っています」と知らせる", async (b, u) => { const p = await v5(b, u); await p.evaluate(() => { fail.get = 1; }); await type(p, "新しい文"); await blur(p); await run(p, 60); yes(/残っています/.test(await said(p)), await said(p)); await wait(p, 12000); eq((await one(p)).memo, "新しい文", "メモ"); });
+test("【⑤-B】写真の保存に失敗したまま再起動しても、写真とメモが戻る", async (b, u) => { const p = await v5(b, u); await p.evaluate(() => { fail.get = 1e6; }); await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: PNG1 }); await run(p, 400); await type(p, "新しい文"); await blur(p); await run(p, 200); await reload(p); await wait(p, 12000); const s = await one(p); eq([h63(s), s.memo, nPh(s)], ["63行", "新しい文", 1], "再起動のあと"); });
+test("【⑤-B】写真をどこにも残せないときは、閉じると消えることを知らせる", async (b, u) => { const p = await v5(b, u); await p.evaluate(() => { fail = { get: 1e6, put: 1e6 }; }); await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: PNG1 }); await run(p, 500); const t = await said(p); yes(/写真/.test(t) && /消え/.test(t) && !/残っています/.test(t), "知らせ " + t); });
+
+// ---- ⑥：削除の印と、その後の復元版が、同時に届く ----
+const old6 = rec({ A: [155, 114] }, { end: ID + 63000 }), new6 = rec({ A: [168, 114, 112] }, { end: ID + 63000, updatedAt: ID + 70000, memo: "新しいメモ" });
+const v6 = async (b, u, mine = [old6]) => { const p = await boot(b, u, { db: mine, files: [new6] }); await delFile(p, ID + 68000); return p; };
+const is6 = async (p) => { const s = await one(p); eq([col(s), s.memo, s.kept], [[168, 114, 112], "新しいメモ", undefined], "手元"); yes(!(await someHas(p, [155, 114])), "消す前の版がまざった・残った"); };
+test("【⑥】68秒の削除の印と70秒の復元版が同時に届く → 70秒版を取り寄せ、消す前の版をまぜずに置きかえる", async (b, u) => { const p = await v6(b, u); await cloudOn(p); await sync(p, 6); await is6(p); await quiet(p); });
+test("【⑥】はじめは読めず、削除の印が一覧から消え、再起動したあとでも、70秒版だけになる", async (b, u) => { const p = await v6(b, u); await p.evaluate(() => { G.failGet = true; }); await cloudOn(p); await sync(p, 6); eq(col(await one(p)), [155, 114], "読めない間は、いまの版を残す"); await p.evaluate((id) => { for (const n in G.files) if (n.endsWith(".del")) delete G.files[n]; }, ID); await reload(p); await sync(p, 6); await is6(p); await quiet(p); });
+test("【⑥】置きかえの保存に失敗しても、いまの版は残り、次に置きかわる", async (b, u) => { const p = await v6(b, u); await p.evaluate(() => { fail.put = 2; }); await cloudOn(p); await sync(p, 8); await is6(p); });
+test("【⑥】68秒より前の版の返事が遅れて届いても、受け入れない", async (b, u) => { const p = await v6(b, u, []); await cloudOn(p); await sync(p, 3); await p.evaluate((s) => __nativeHR({ type: "cloudItem", name: `${s.id}__${s.updatedAt}.json`, json: JSON.stringify(s) }), old6); await run(p, 200); await sync(p, 3); await is6(p); });
+test("【⑥】書きかけのメモがあるときは、書いた文と70秒版の心拍が残る", async (b, u) => { const p = await v6(b, u); await open(p); await type(p, "書きかけ"); await cloudOn(p); await sync(p, 3); await blur(p); await run(p, 200); await sync(p, 6); const s = await one(p); eq([col(s), s.memo], [[168, 114, 112], "書きかけ"], "手元"); });
+test("【⑥】対照：この端末で復元した記録は、消す前の版として扱わない", async (b, u) => { const p = await boot(b, u, { files: [new6] }); await restore(p, [old6]); await delFile(p, ID + 68000); await cloudOn(p); await sync(p, 8); eq(col(await one(p)), [168, 114, 112], "手元"); yes(await someHas(p, [155, 114]), "復元した155の原本がない"); });
+
+// ---- ⑦：2台で、メモと写真を別々に変える ----
+const pic = (n) => Buffer.from(["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="][n], "base64");
+const addPic = async (p, n) => { const k = await p.evaluate(() => document.querySelectorAll("#memoPhotos .ph").length); await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: pic(n) }); for (let i = 0; i < 40 && await p.evaluate(() => document.querySelectorAll("#memoPhotos .ph").length) === k; i++) await run(p, 20); await run(p, 60); };
+const delPic = async (p, i = 0) => { await p.evaluate((i) => document.querySelectorAll("#memoPhotos [data-del]")[i].click(), i); await run(p, 80); };
+const write7 = async (p, v) => { await type(p, v); await blur(p); await run(p, 80); };
+async function v7(b, u, start = {}, n = 2) { const ps = []; for (let i = 0; i < n; i++) { const p = await boot(b, u, { db: [{ ...full, memo: "はじめ", ...start }] }); await open(p); if (i) await p.clock.runFor(4000 * i); ps.push(p); } ps.files = {}; for (const p of ps) await p.evaluate(() => { G.strict = true; }); return ps; }
+const on7 = async (ps) => { for (const p of ps) { await p.evaluate(() => document.querySelector("#cloudBtn").click()); await run(p, 60); } await swap(ps, 8, 500); };
+async function is7(ps, memo, n) { const l = []; for (const p of ps) l.push(await one(p)); for (const s of l) { eq([h63(s), s.memo, nPh(s)], ["63行", memo, n], "手元"); eq(s.photos || [], l[0].photos || [], "写真とその順番"); } const f = Object.entries(ps.files).filter(([k]) => k.endsWith(".json")).map(([, j]) => JSON.parse(j)); eq(f.map((x) => [x.memo, nPh(x)]), [[memo, n]], "iCloud"); await steady(ps); for (const p of ps) eq(p.errs, [], "JSエラー"); return l; }
+test("【⑦】A：写真だけを追加／B：4秒後にメモだけを直す（写真は届いていない）→ 両方残る", async (b, u) => { const ps = await v7(b, u); await addPic(ps[0], 0); await write7(ps[1], "Bの文"); await on7(ps); await is7(ps, "Bの文", 1); });
+test("【⑦】A：メモ／B：写真を追加 → 両方残る", async (b, u) => { const ps = await v7(b, u); await write7(ps[0], "Aの文"); await addPic(ps[1], 0); await on7(ps); await is7(ps, "Aの文", 1); });
+test("【⑦】2台が別々の写真を追加 → 2枚とも残り、順番もそろう", async (b, u) => { const ps = await v7(b, u); await addPic(ps[0], 0); await addPic(ps[1], 1); await on7(ps); await is7(ps, "はじめ", 2); });
+test("【⑦】2台が同じ写真を追加 → 1枚のまま増えない", async (b, u) => { const ps = await v7(b, u); await addPic(ps[0], 0); await addPic(ps[1], 0); await on7(ps); await is7(ps, "はじめ", 1); });
+const two7 = async (b, u, n) => { const ps = await v7(b, u, {}, n); await addPic(ps[0], 0); await addPic(ps[0], 1); await on7(ps); await is7(ps, "はじめ", 2); for (const p of ps) { await back(p); await p.evaluate(() => document.querySelector(".sess").click()); await run(p, 60); } return ps; };
+test("【⑦】A：写真を1枚消す／B：メモを直す → 消した写真は戻らず、もう1枚とメモは残る", async (b, u) => { const ps = await two7(b, u); await delPic(ps[0]); await write7(ps[1], "Bの文"); await swap(ps, 8, 500); await is7(ps, "Bの文", 1); });
+test("【⑦】2台で同じ写真を消す → 1枚だけ消える", async (b, u) => { const ps = await two7(b, u); await delPic(ps[0]); await delPic(ps[1]); await swap(ps, 8, 500); await is7(ps, "はじめ", 1); });
+test("【⑦】2台で別々の写真を消す → 2枚とも消える", async (b, u) => { const ps = await two7(b, u); await delPic(ps[0], 0); await delPic(ps[1], 1); await swap(ps, 8, 500); await is7(ps, "はじめ", 0); });
+test("【⑦】消した写真を、あとから同じ端末で足し直す → 戻る", async (b, u) => { const ps = await two7(b, u); await delPic(ps[0], 0); await swap(ps, 4, 500); await reopen(ps[0]); const have = (await one(ps[0])).photos[0]; const which = have.endsWith(pic(0).toString("base64")) ? 1 : 0; await addPic(ps[0], which); await swap(ps, 8, 500); await is7(ps, "はじめ", 2); });
+test("【⑦】オフラインで写真（A）とメモ（B）と別の写真（C）を変え、あとからつながる → 全部残る（3台）", async (b, u) => { const ps = await v7(b, u, {}, 3); await on7(ps); for (const p of ps) { await p.evaluate(() => { window.realList = list; window.list = () => {}; }); } await addPic(ps[0], 0); await write7(ps[1], "Bの文"); await addPic(ps[2], 1); for (const p of [ps[2], ps[0], ps[1]]) await p.evaluate(() => { window.list = realList; }); await swap(ps, 10, 3200); await is7(ps, "Bの文", 2); });
+for (const when of [0, 1, 2]) test(`【⑦】写真とメモを変えたあと、同期の途中で再起動（${when}）→ 両方残る`, async (b, u) => { const ps = await v7(b, u); await addPic(ps[0], 0); await write7(ps[1], "Bの文"); for (const p of ps) await p.evaluate(() => document.querySelector("#cloudBtn").click()); await swap(ps, when); for (const p of ps) { await p.evaluate((f) => { G.files = f; list(); }, ps.files); await p.waitForTimeout(when * 7); await reload(p); await p.evaluate(() => { G.strict = true; }); ps.files = await p.evaluate(() => G.files); } await swap(ps, 8, 3200); await is7(ps, "Bの文", 1); });
+test("【⑦】写真がない版が、消したのか届いていないのか分からない（前の版のアプリの記録）→ 写真を残す", async (b, u) => { const a = { ...full, memo: "はじめ", photos: [PNG], updatedAt: ID + 67000 }, x = { ...full, memo: "Bの文", updatedAt: ID + 71000 }, p = await boot(b, u, { db: [a], files: [a, x] }); await cloudOn(p); await sync(p, 8); const s = await one(p); eq([s.memo, s.photos], ["Bの文", [PNG]], "手元"); eq((await lives(p)).map((x) => [x.memo, nPh(x)]), [["Bの文", 1]], "iCloud"); await quiet(p); });
+test("【⑦】2台が別々にメモを直した → 新しい文を使い、古い文も記録の中に残る（2台とも同じ・バックアップにも入る）", async (b, u) => { const ps = await v7(b, u); await write7(ps[0], "Aの文"); await write7(ps[1], "Bの文"); await on7(ps); const l = await is7(ps, "Bの文", 0); for (const s of l) yes(J(s.memoOld || []).includes("Aの文"), "古い文がない " + J(s.memoOld)); const q = await boot(b, u); await restore(q, [l[0]]); yes(J((await one(q)).memoOld || []).includes("Aの文"), "バックアップから戻した記録に、古い文がない"); });
+test("【⑦】対照：1台で続けて書き直しただけなら、古い文をためない・同じ写真2枚はそのまま", async (b, u) => { const p = await boot(b, u, { db: [{ ...full, memo: "はじめ", photos: [PNG, PNG] }], files: [{ ...full, memo: "はじめ", photos: [PNG, PNG] }] }); await cloudOn(p); await open(p); for (const t of ["い", "いろ", "いろは"]) { await write7(p, t); await sync(p, 2); } await sync(p, 6); const s = await one(p); eq([s.memo, s.memoOld, nPh(s)], ["いろは", undefined, 2], "手元"); await quiet(p); });
+
+// ---- ⑧：同じ内容で、時刻だけがちがう版 ----
+const tagged = (b, u, s) => boot(b, u).then(async (p) => { const n = await p.evaluate((s) => { const h = (t) => { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return 4294967296 * (2097151 & b) + (a >>> 0); }; return h(`${s.memo || ""}|${(s.photos || []).map((p) => String(p).length)}`); }, s); await p.context().close(); return { ...s, noteTag: n }; });
+for (const [n, first] of [["手元C・iCloud に A と C", "C"], ["手元A・iCloud に A と C", "A"], ["手元なし", ""]]) test(`【⑧】70秒に消した文が、68秒の文に戻らない（${n}）`, async (b, u) => {
+  const A = await tagged(b, u, { ...full, memo: "", noteAt: ID + 66000, updatedAt: ID + 71000 }), B = await tagged(b, u, { ...full, memo: "68秒の文", noteAt: ID + 68000, updatedAt: ID + 68000 }), C = await tagged(b, u, { ...full, memo: "", noteAt: ID + 70000, updatedAt: ID + 70000 });
+  const p = await boot(b, u, { db: first ? [{ A, C }[first]] : [], files: [A, C] }); await cloudOn(p); await sync(p, 7); const g = await lives(p); yes(g.some((x) => x.noteAt === ID + 70000), "70秒の消去が iCloud に残っていない " + J(g.map((x) => x.noteAt))); await quiet(p);
+  const q = await boot(b, u, { files: g }); await cloudOn(q); await sync(q, 3); await q.evaluate((s) => file(s), B); await sync(q, 6); const s = await one(q); eq([s.memo || "", s.noteAt], ["", ID + 70000], "別の端末のメモ"); for (const x of await lives(q)) eq([x.memo || "", x.noteAt], ["", ID + 70000], "iCloud のメモ"); await quiet(q); });
+test("【⑧】写真を消した時刻も失わない：同じ「写真なし」の古い版だけが残って、写真が戻ることはない", async (b, u) => { const ps = await v7(b, u, { photos: [PNG] }, 3), [a, b2, c] = ps; await delPic(a); const two = Object.assign([a, b2], { files: {} }); await write7(b2, "Bの文"); await on7(two); ps.files = two.files; await c.evaluate(() => document.querySelector("#cloudBtn").click()); await swap(ps, 8, 500); await is7(ps, "Bの文", 0); });
+test("【⑧】くり返し同期しても、メモ・写真の時刻と更新時刻は進まない（無限に同期しない）", async (b, u) => { const ps = await v7(b, u); await addPic(ps[0], 0); await write7(ps[1], "Bの文"); await on7(ps); const a = []; for (const p of ps) { const s = await one(p); a.push([s.updatedAt, s.noteAt, s.memoAt]); } await swap(ps, 12, 4000); const c = []; for (const p of ps) { const s = await one(p); c.push([s.updatedAt, s.noteAt, s.memoAt]); } eq(c, a, "時刻"); });
+
+// ---- ⑨：同期をオフにしたあとで届いた返事 ----
+const toggle = async (p) => { await p.evaluate(() => document.querySelector("#cloudBtn").click()); await run(p, 60); };
+const answer = (p) => p.evaluate(() => { G.holdGet = false; });   // このあとの要求には、ふつうに返事をする（前の要求の返事は来ないまま）
+const reply = (p, name, more = {}) => p.evaluate(([n, m]) => window.__nativeHR({ type: "cloudItem", name: n, json: G.files[n], ...m }), [name, more]);
+for (const [n, act] of [["オフの間に返事が届く", async (p) => { await toggle(p); await reply(p, fname(full)); await answer(p); await toggle(p); }], ["返事が届かないままオフ→オン", async (p) => { await toggle(p); await answer(p); await toggle(p); }], ["オフの間に失敗の返事が届く", async (p) => { await toggle(p); await p.evaluate((n) => __nativeHR({ type: "cloudItemFailed", name: n }), fname(full)); await answer(p); await toggle(p); }]])
+  test(`【⑨】取得を頼んだまま${n} → もう一度オンにすれば取り直す（開き直さなくてよい）`, async (b, u) => { const p = await boot(b, u, { files: [full] }); await p.evaluate(() => { G.holdGet = true; }); await cloudOn(p); await act(p); await sync(p, 6); eq(h63(await one(p)), "63行", "手元"); const k = (await G(p)).gets.length; yes(k >= 2 && k <= 3, "取得の回数 " + k); await quiet(p); eq((await G(p)).gets.length, k, "そろったあとの取得"); });
+test("【⑨】前の要求への遅い返事は、新しい要求の返事と取り違えない", async (b, u) => { const p = await boot(b, u, { files: [full] }); await p.evaluate(() => { G.holdGet = true; }); await cloudOn(p); await toggle(p); await toggle(p); await sync(p, 1); const r = await p.evaluate(() => G.reqs.map((m) => m.req)); eq(new Set(r).size, r.length, "要求の番号"); yes(r.length === 2, "要求の数 " + r);
+  await p.evaluate(([n, q]) => __nativeHR({ type: "cloudItemFailed", name: n, req: q }), [fname(full), r[0]]); await sync(p, 2); eq((await p.evaluate(() => G.reqs.length)), 2, "古い失敗の返事で、待っている要求を取り消した"); await reply(p, fname(full), { req: r[1] }); await run(p, 100); await sync(p, 3); eq(h63(await one(p)), "63行", "手元"); });
+for (const rev of [0, 1]) test(`【⑨】3つの版の返事が${rev ? "逆の順番で、" : ""}3回ずつ届いても、読めない知らせがあとから来ても、同じ結果になる`, async (b, u) => {
+  const l = [rec({ A: [171, 168, 155] }, { memo: "前のメモ", updatedAt: ID + 60000 }), rec({ A: [171, 168, 155, 130] }, { memo: "最新のメモ", updatedAt: ID + 68001 }), rec({ A: [171, 168] }, { memo: "最初", updatedAt: ID + 50000 })], p = await boot(b, u, { files: l });
+  await p.evaluate(() => { G.strict = true; G.holdGet = true; }); await cloudOn(p); await sync(p, 2);
+  await p.evaluate(async (rev) => { const r = [...G.reqs]; if (rev) r.reverse(); G.holdGet = false; for (let k = 0; k < 3; k++) for (const m of r) __nativeHR({ type: "cloudItem", name: m.name, json: G.keep?.[m.name] || G.files[m.name], req: m.req }); for (const m of r) __nativeHR({ type: "cloudItemFailed", name: m.name, req: m.req }); }, rev);
+  await run(p, 300); await sync(p, 8); const s = await one(p); eq([col(s), s.memo, (await lives(p)).length], [[171, 168, 155, 130], "最新のメモ", 1], "手元・ファイル数"); await quiet(p); });
+test("【②】確定したあとに、同じ返事・「控えがない」という返事が何度届いても、記録は変わらない", async (b, u) => { const p = await v2(b, u, { real: [[8800, 155]] }); await p.evaluate(() => { G.hold = false; }); await wait(p, 12000); const s = await v2end(p, 155), a = await p.evaluate(() => G.asks.at(-1));
+  await p.evaluate(([since, seq]) => { for (let k = 0; k < 3; k++) { __nativeHR({ type: "samples", since, seq, known: false, samples: [] }); __nativeHR({ type: "samples", since, seq, known: true, samples: [[since + 9000, "A", 99, 0]], cuts: {} }); } }, a); await wait(p, 3000); eq(J(await one(p)), J(s), "記録"); });
+test("【⑨】返事がずっと来ないときは、時間をおいて取り直す", async (b, u) => { const p = await boot(b, u, { files: [full] }); await p.evaluate(() => { G.holdGet = true; }); await cloudOn(p); await sync(p, 3); eq((await G(p)).gets.length, 1, "続けて頼まない"); await p.evaluate(() => { G.holdGet = false; }); await p.clock.runFor(130000); await sync(p, 4); eq(h63(await one(p)), "63行", "手元"); });
+
+// ---- ⑩：はじめから同じ名前で、中身がちがう ----
+const a10 = rec({ A: [171, 168, 155] }), b10 = rec({ A: [171, 168, 155, 130] }, { memo: "新しいメモ" });
+const is10 = async (p) => { const s = await one(p); eq([col(s), s.memo], [[171, 168, 155, 130], "新しいメモ"], "手元"); const l = await lives(p); eq(l.map((x) => [col(x), x.memo]), [[[171, 168, 155, 130], "新しいメモ"]], "iCloud"); };
+for (const re of [0, 1]) test(`【⑩】手元と iCloud が同じ名前で、中身がちがう（同名の置きかえは禁止${re ? "・途中で再起動" : ""}）→ 読んで比べ、130とメモを取り込む`, async (b, u) => { const p = await boot(b, u, { db: [a10], files: [b10] }); await p.evaluate(() => { G.strict = true; }); await cloudOn(p); if (re) await reload(p); await sync(p, 6); await is10(p); await reload(p); await sync(p, 6); await is10(p); await quiet(p); });
+test("【⑩】手元だけに多い行がある・メモは iCloud だけ → 両方を合わせる", async (b, u) => { const p = await boot(b, u, { db: [rec({ A: [171, 168, 155, 130] })], files: [{ ...a10, memo: "新しいメモ" }] }); await p.evaluate(() => { G.strict = true; }); await cloudOn(p); await sync(p, 8); await is10(p); await quiet(p); });
+test("【⑩】一度確かめたファイルは、くり返し同期しても、開き直しても、読み直さない", async (b, u) => { const l = Array.from({ length: 12 }, (_, i) => ({ ...rec({ A: [90 + i, 91] }), id: ID - i * 1e6, start: ID - i * 1e6, end: ID - i * 1e6 + 1000 })), p = await boot(b, u, { db: l, files: l }); await cloudOn(p); await wait(p, 3000); await sync(p, 6); const k = (await G(p)).gets; eq([k.length, new Set(k).size], [12, 12], "確かめる回数"); await sync(p, 6); await reload(p); await sync(p, 6); eq((await G(p)).gets.length, 0, "開き直したあとの取得"); eq((await G(p)).puts.length, 0, "送った数"); });
+test("【⑩】確かめたあとで、同じ名前の中身が入れかわった（変更の時刻がちがう）→ 読み直して取り込む", async (b, u) => { const p = await boot(b, u, { db: [a10], files: [a10] }); await p.evaluate(() => { G.strict = true; G.mod = {}; }); await cloudOn(p); await sync(p, 3); const k = (await G(p)).gets.length; await sync(p, 3); eq((await G(p)).gets.length, k, "変わっていないのに読み直した"); await p.evaluate(([s, n]) => { file(s); G.mod[n] = 2; }, [b10, fname(b10)]); await sync(p, 6); await is10(p); });
+test("【⑩】一覧からいったん消えて、別の中身で戻ってきた → 読み直して取り込む", async (b, u) => { const p = await boot(b, u, { db: [a10], files: [a10] }); await p.evaluate(() => { G.strict = true; G.mod = {}; }); await cloudOn(p); await sync(p, 3); await p.evaluate(() => { G.files = {}; }); await sync(p, 1); await p.evaluate(([s, n]) => { G.files = {}; file(s); G.mod[n] = 2; }, [b10, fname(b10)]); await sync(p, 8); await is10(p); });
+test("【⑩】2台が圏外で、同じ時刻の版を別々に作った → つながったら両方の内容がそろう", async (b, u) => { const A = await boot(b, u, { db: [a10] }), B = await boot(b, u, { db: [b10] }), ps = Object.assign([A, B], { files: {} }); for (const p of ps) { await p.evaluate(() => { G.strict = true; }); await toggle(p); } ps.files = { [fname(b10)]: J(b10) }; await swap(ps, 8, 500); for (const p of ps) { const s = await one(p); eq([col(s), s.memo], [[171, 168, 155, 130], "新しいメモ"], "手元"); } await steady(ps); });
+
+// ---- ⑪：同じ秒の行がたくさんある、前の版の記録 ----
+const h11 = [155, null, 165, 172, 180, 178, 177, 176, 175, 174, 173], a11 = { ...rec({ A: h11 }), t: h11.map(() => 0), end: ID }, b11 = { ...a11, memo: "新しいメモ", updatedAt: ID + 67000 };
+for (const [n, mine] of [["手元が古い版", [a11]], ["手元が新しい版", [b11]], ["手元なし", []]]) test(`【⑪】同じ秒の11行・メモだけちがう2つの版（${n}）→ 30回以上同期しても、値と順番は変わらず、ファイルも増えない`, async (b, u) => {
+  const p = await boot(b, u, { db: mine, files: [a11, b11] }); await cloudOn(p); for (let i = 0; i < 4; i++) { await sync(p, 9); await p.clock.runFor(4000); const s = await one(p); eq([s.t, col(s), s.memo], [a11.t, h11, "新しいメモ"], `${i + 1}回目`); } eq((await lives(p)).map((x) => [col(x), x.memo]), [[h11, "新しいメモ"]], "iCloud"); await quiet(p); });
+test("【⑪】同じ秒の行が25行ずつ・2人・行の数がちがう版でも、順番が入れかわらない", async (b, u) => { const t = Array.from({ length: 50 }, (_, i) => (i < 25 ? 0 : 1)), A = t.map((_, i) => 100 + i), B = t.map((_, i) => 190 - i), x = { ...rec({ A, B }), t, end: ID + 1000 }, y = { ...x, t: t.slice(0, 40), hr: { "ble:A": A.slice(0, 40), "ble:B": B.slice(0, 40) }, memo: "新しいメモ", updatedAt: ID + 67000 }; const p = await boot(b, u, { db: [x], files: [x, y] }); await cloudOn(p); await sync(p, 9); const s = await one(p); eq([s.t, col(s), col(s, "B"), s.memo], [t, A, B, "新しいメモ"], "手元"); await quiet(p); });
+
+// ======== 長い記録・人数の多い記録 ========
+for (const [n, real, want] of [["実測155あり", 1, 155], ["実測なし", 0, null]]) test(`【長時間】2時間・8人・待機情報は記録の中だけ（localStorage なし）・${n} → 起動だけで A の最後の行が ${want} に確定し、ほかの57599マスは変わらない。古い版と同期しても1ファイル`, async (b, u) => {
+  const N = 7200, ids = "ABCDEFGH".split(""), v = (k, i) => 90 + (i * 7 + k * 13) % 100, hr = Object.fromEntries(ids.map((id, k) => [id, Array.from({ length: N }, (_, i) => v(k, i))])), stop = ID + (N - 1) * 1000 + 120, last = ID + (N - 1) * 1000, cut = last - 500;
+  hr.A[N - 1] = hr.A[N - 2]; const r = { ...rec(hr, { end: stop, pullTo: stop }), pull: { whole: true, tail: last, redo: [], recent: ids.map((id, k) => ({ k: "ble:" + id, off: N - 1, at: last, t: last - 900, link: 0, v: hr[id][N - 1] })) } };
+  const p = await boot(b, u, { db: [r] }); await p.evaluate(([id, ids, N, cut, real]) => { const o = []; for (let i = 0; i < N; i++) ids.forEach((x, k) => { if (x !== "A" || i < N - 1) o.push([id + i * 1000 - (i ? 60 : 0), x, 90 + (i * 7 + k * 13) % 100, 0]); }); if (real) o.push([cut + 300, "A", 155, 1]); G.recs[id] = o; G.log = { A: [[0, cut]] }; }, [ID, ids, N, cut, real]);
+  const t0 = Date.now(); await reload(p); await wait(p, 6000); const s = await one(p), all = (q) => ids.map((id, k) => col(q, id).filter((x, i) => x !== (id === "A" && i === N - 1 ? want : v(k, i))).length);
+  eq([all(s), s.t.length, !!s.pullTo, !!s.pull, !!s.lost], [ids.map(() => 0), N, false, false, false], "違うマスの数"); yes(Date.now() - t0 < 30000, "時間がかかりすぎる"); eq((await G(p)).left, 0, "控えの残り");
+  await p.evaluate((s) => file(s), { ...r, pull: undefined, pullTo: undefined, lost: true, updatedAt: ID + 1000 }); await cloudOn(p); await sync(p, 8); const l = await lives(p); eq(l.map((q) => [all(q), "pull" in q, "guess" in q]), [[ids.map(() => 0), false, false]], "iCloud"); yes((await G(p)).puts.length <= 3, "送った数 " + (await G(p)).puts.length); await quiet(p); eq(p.errs, [], "JSエラー"); });
+test("【長時間】記録が60件あっても、同期のたびに全部を読み直したり、送り直したりしない（開き直しても）", async (b, u) => {
+  const l = Array.from({ length: 60 }, (_, i) => ({ ...rec({ A: up(30, 90 + i), B: up(30, 80 + i) }), id: ID - i * 1e6, start: ID - i * 1e6, end: ID - i * 1e6 + 29000 })), p = await boot(b, u, { db: l, files: l }); await cloudOn(p); await wait(p, 8000); await sync(p, 12); const a = await G(p); eq([a.gets.length, new Set(a.gets).size, a.puts.length], [60, 60, 0], "確かめる読み込み・送信"); await sync(p, 10); await reload(p); await sync(p, 5); const c = await G(p); eq([c.gets.length, c.puts.length, Object.keys(c.files).length, (await db(p)).length], [0, 0, 60, 60], "そのあとの読み込み・送信・ファイル・手元"); });
+
+// ======== 故障を組み合わせた乱数試験 ========
+// 1色だけの、本物の PNG（色を変えて、別々の写真にする）
+const zlib = require("zlib");
+function color(n) {
+  const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return ~c >>> 0; };
+  const part = (t, d) => { const l = Buffer.alloc(4), e = Buffer.alloc(4), x = Buffer.concat([Buffer.from(t), d]); l.writeUInt32BE(d.length); e.writeUInt32BE(crc(x)); return Buffer.concat([l, x, e]); };
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part("IHDR", Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), part("IDAT", zlib.deflateSync(Buffer.from([0, (n * 37) % 256, (n * 91) % 256, (n * 151) % 256]))), part("IEND", Buffer.alloc(0))]);
+}
+const screen5 = (p) => p.evaluate(() => [document.querySelector("#memoText").value, document.querySelectorAll("#memoPhotos .ph").length]);
+// メモ・写真：どの端末で書いた文も、だれも書きかえていないなら、本文か「使わなかった文」の控えに残る。写真は、消したもの以外が全部残る
+for (const seed of [31, 32, 33, 34, 35, 36, 37, 38]) test(`【乱数5】${seed % 2 ? 2 : 3}台・メモと写真を別々に直す・時計のずれ・保存（DB・localStorage）と通信の失敗・同期のオフとオン・再起動・復元（${seed}）→ 書いた文と写真が失われず、画面・DB・iCloud・バックアップがそろう`, async (b, u) => {
+  let x = seed * 15485863 % 2147483647; const rnd = (n) => (x = (x * 48271) % 2147483647) % n, log = [], ps = [], n = seed % 2 ? 2 : 3;
+  const base = { ...full, memo: "はじめ" }; let fs5 = {}, text = 0, pic = 0; const heads = new Set(["はじめ"]), photos = new Map(), on = [];
+  for (let i = 0; i < n; i++) { const p = await boot(b, u, { db: [base] }); if (i) await p.clock.runFor([0, 9000, 200000][i]); await p.evaluate(() => { G.strict = true; }); await toggle(p); on[i] = true; await open(p); ps.push(p); }
+  const share = async (i, k = 1) => { const p = ps[i]; await p.evaluate((f) => { G.files = f; }, fs5); if (on[i]) await sync(p, k); fs5 = await p.evaluate(() => G.files); };
+  const view = async (p) => { if (!(await p.evaluate(() => !!document.querySelector("#memoText") && document.querySelector("#rvBody").offsetParent !== null))) await open(p); };
+  const calm = async (p) => { await p.evaluate(() => { fail = {}; window.lsFail = null; G.failPut = 0; G.badGet = []; }); await wait(p, 11000); };
+  for (let k = 0; k < 15; k++) {
+    const i = rnd(n), p = ps[i], act = rnd(9), bad5 = rnd(4); log.push("ABC"[i] + act + (act < 3 ? bad5 : "")); await p.clock.runFor(1000 + rnd(3000));
+    if (act < 3) {   // 直す（4回に3回は、保存の失敗といっしょに）
+      await view(p); const [was] = await screen5(p);
+      if (bad5 === 1 || bad5 === 3) await p.evaluate(([g, c]) => { fail[g] = c; }, [["get", "put"][rnd(2)], 1 + rnd(3)]);
+      if (bad5 === 2 || bad5 === 3) await lsFail(p, LSK("memoDrafts"));
+      if (act === 0) { const v = `文${++text}`; await type(p, v); if (rnd(3) === 0) await share(i); await blur(p); await run(p, 80); heads.delete(was); heads.add(v); }
+      if (act === 1) { await addPic5(p, ++pic); }
+      if (act === 2 && (await screen5(p))[1]) { photos.set(await p.evaluate(() => { const e = document.querySelector("#memoPhotos .ph"), q = e.style.backgroundImage.slice(5, -2); e.querySelector("[data-del]").click(); return q; }), true); await run(p, 80); }
+      const told = await p.evaluate(() => !document.querySelector("#memoWarn").hidden);   // 「いま閉じると消える」と知らせている間は、閉じない（どこにも残せないのは避けられない）
+      if (bad5 && rnd(2) && !told) { await p.evaluate(() => { fail = {}; window.lsFail = null; }); await reload(p); await p.evaluate(() => { G.strict = true; }); }
+      await calm(p); await share(i);
+    }
+    if (act === 3) { await p.evaluate((c) => { G.failPut = c; }, 1 + rnd(3)); await share(i, 2); await p.evaluate(() => { G.failPut = 0; }); }
+    if (act === 4) { await p.evaluate((f) => { G.files = f; }, fs5); await p.evaluate(() => { G.holdGet = true; list(); }); await run(p, 40); await toggle(p); await p.evaluate(() => { G.holdGet = false; }); await toggle(p); on[i] = !on[i] ? on[i] : true; await run(p, 60); fs5 = await p.evaluate(() => G.files); }
+    if (act === 5) { await p.evaluate((f) => { G.files = f; if (document.querySelector("#cloudBtn").getAttribute("aria-checked") === "true") list(); }, fs5); await p.waitForTimeout(rnd(12)); await reload(p); await p.evaluate(() => { G.strict = true; }); fs5 = await p.evaluate(() => G.files); }
+    if (act === 6) { await p.evaluate(([g, c]) => { fail[g] = c; }, [["get", "put", "getAll"][rnd(3)], 1 + rnd(2)]); await share(i, 2); await p.evaluate(() => { fail = {}; }); }
+    if (act === 7) { await p.evaluate((q) => { G.badGet = Object.keys(G.files).filter((_, i) => i % 2 === q); }, rnd(2)); await share(i, 2); await p.evaluate(() => { G.badGet = []; }); }
+    if (act === 8) await share(i, 2);
+    for (const q of [p]) { const s = (await db(q))[0]; eq(h63(s), "63行", "心拍 " + log.join(" ")); }
+  }
+  for (const p of ps) await calm(p);
+  for (let k = 0; k < 7; k++) for (let i = 0; i < n; i++) { await share(i); await ps[i].clock.runFor(1500); }
+  const l = []; for (const p of ps) l.push(await one(p));
+  for (const s of l) { eq([h63(s), s.memo, s.photos || [], s.memoOld || []], ["63行", l[0].memo, l[0].photos || [], l[0].memoOld || []], "端末どうし " + log.join(" ")); eq([s.back, s.kept], [undefined, undefined], "片づけ忘れ"); }
+  const have = J([l[0].memo, l[0].memoOld || []]); for (const h of heads) if (h !== "はじめ") yes(have.includes(`"${h}"`), `書いた「${h}」がない ${have}（${log.join(" ")}）`);
+  for (const [q, dead] of photos) eq((l[0].photos || []).includes(q), !dead, `写真（${log.join(" ")}）`);
+  const live = Object.entries(fs5).filter(([k]) => k.endsWith(".json")).map(([, j]) => JSON.parse(j)); eq(live.map((s) => [h63(s), s.memo, s.photos || []]), [["63行", l[0].memo, l[0].photos || []]], "iCloud " + log.join(" "));
+  ps.files = fs5; await steady(ps, log.join(" "));
+  for (const p of ps) { await back(p).catch(() => {}); await open(p); eq(await screen5(p), [l[0].memo, nPh(l[0])], "画面 " + log.join(" ")); eq(p.errs, [], "JSエラー"); }
+  const q = await boot(b, u); await restore(q, [l[0]]); const r = await one(q); eq([h63(r), r.memo, r.photos || [], r.memoOld || []], ["63行", l[0].memo, l[0].photos || [], l[0].memoOld || []], "バックアップ");
+  async function addPic5(p, k) { const had = new Set((await db(p))[0]?.photos || []); await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: color(k) }); await run(p, 300); const c = await p.evaluate(() => [...document.querySelectorAll("#memoPhotos .ph")].map((e) => e.style.backgroundImage.slice(5, -2))); const add = c.filter((q) => !photos.has(q) && !had.has(q)); eq(add.length, 1, "足した写真"); photos.set(add[0], false); }
+});
+
+// 記録の確定：切断・再接続・実測・知らせの遅れ・保存の失敗（DB・localStorage）・閉じる時機を、乱数で組み合わせる。
+// 正しい答えは、測った心拍と切れた時刻だけから、下の決まりで別に計算する（画面のプログラムは使わない）：
+// ・毎秒の行：それまでに届いた最後の心拍（5秒以内）。ただし、測ったあとその行までに切れていれば使わない
+// ・使えなければ、その秒に本当に測った心拍か、空欄（最後の行だけは、停止までに測ったものを使ってよい）
+for (const seed of [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]) test(`【乱数6】2〜4人・切断と再接続・遅れた知らせ・停止時の保存の失敗・再起動・遅れた切断の知らせ（${seed}）→ 切断した人だけが直り、画面・DB・Swiftの控え・iCloud・バックアップがそろう`, async (b, u) => {
+  let x = seed * 32452843 % 2147483647; const rnd = (n) => (x = (x * 48271) % 2147483647) % n, ids = ["A", "B", "C", "D"].slice(0, 2 + rnd(3));
+  const ls = rnd(2), put = [0, 0, 1, 1e6][rnd(4)], end = ["", "画面だけ", "アプリごと"][rnd(3)], late = end === "アプリごと" ? 0 : rnd(2), secs = put && end ? 9 : 6 + rnd(6), stop = secs * 1000 + 115 + rnd(300), hold = stop - 200 - rnd(1300), after = rnd(4);
+  const log = `${ids.length}人 ${secs}秒 localStorage失敗${ls} DB失敗${put} 閉じる「${end}」 遅い知らせ${late} 確定の失敗${after}`, ev = [], beats = {}, ends6 = {};
+  for (const id of ids) {
+    beats[id] = []; ends6[id] = []; let link = 0, down = 0;
+    const beat = (t) => { if (t < stop - 5) { const v = 100 + rnd(90); ev.push([t, "hr", id, v]); beats[id].push([t, v, link]); } };
+    for (let i = 0; i <= secs; i++) {
+      if (!(down && rnd(3))) { down = 0; beat(i * 1000 + 20 + rnd(60)); }
+      const c = i * 1000 + 110 + rnd(780); if (i > 1 && c < stop - 60 && rnd(i >= secs - 1 ? 2 : 6) === 0) { ev.push([c, "cut", id]); ends6[id].push([link, c]); link++; down = 1; if (rnd(2)) { beat(c + 20 + rnd(300)); } }
+    }
+    beats[id].sort((q, r) => q[0] - r[0]);
+  }
+  ev.sort((q, r) => q[0] - r[0]);
+  const p = await boot(b, u); await p.evaluate((l) => l.forEach((i) => add(i)), ids);
+  await p.clock.runFor(1100); await p.clock.runFor(await p.evaluate(() => 1000 - (Date.now() - tickAt) % 1000 + 900));
+  await p.evaluate(() => { window.t0 = Date.now(); document.querySelector("#recBtn").click(); });
+  const at = async (ms) => { const n = await p.evaluate(() => Date.now() - t0); if (ms > n) await p.clock.runFor(ms - n); };
+  let held = false; for (const [ms, k, id, v] of ev) { await at(ms); if (!held && ms >= hold) { held = true; await p.evaluate(() => { G.cuts = false; }); } if (k === "cut") await p.evaluate((i) => cutJoin(i), id); else await p.evaluate(([i, v, q]) => hr(i, v, q), [id, v, held]); }
+  await at(secs * 1000 + 105); await p.waitForTimeout(60); await at(stop);
+  await p.evaluate(([l, n]) => { G.cuts = false; G.hold = true; if (l) window.lsFail = "hrTeamMonitor.pulls.v1"; if (n) fail.put = n; document.querySelector("#recBtn").click(); }, [ls, put]); await p.waitForTimeout(60);
+  const t0 = await p.evaluate(() => t0), real = Object.fromEntries(ids.map((i) => [i, ends6[i].map(([l, t]) => [l, t0 + t])]));
+  if (end === "アプリごと") await ends(p, true); else if (!late) await p.evaluate((r) => { G.log = r; }, real);
+  if (end) await reload(p, late || end ? { cuts: false } : {}); await p.evaluate((n) => { fail.put = n; }, after);
+  if (!end) await p.evaluate(() => { G.hold = false; window.lsFail = null; });
+  await wait(p, after || put ? 80000 : 15000); if (late) { await p.evaluate((l) => { G.cuts = true; l.forEach((i) => state(i)); }, ids); await wait(p, 15000); if (rnd(2)) { await p.evaluate((l) => l.forEach((i) => state(i)), ids); await run(p, 500); } }
+  const s = await one(p), sec = (t) => Math.round(t / 1000); eq(s.t, up(secs + 1, 0), "行 " + log); yes(!s.pullTo && !s.pull && !s.live && !s.lost, "確定していない・一部なしの印 " + log); eq((await G(p)).left, 0, "Swift の控えの残り");
+  for (const id of ids) for (let i = 0; i <= secs; i++) {
+    const T = i * 1000 + 100, d = beats[id].filter(([t]) => t <= T && t < hold).pop(), cuts = ends6[id].map((q) => q[1]).filter((c) => d && c >= d[0] && c < T);
+    const same = beats[id].filter(([t]) => sec(t) === i && (t <= T || t >= hold || i === secs || (put && end))), v = same.map((q) => q[1]), got = col(s, id)[i];   // 停止の保存に失敗して閉じたときは、控えの実測から作り直すので、行のあとの実測が入ることもある
+    // 空欄にしてよいのは、その秒に測った心拍がないときか、測った心拍の知らせを受けたうえで空欄だった（切断中だった）とき。知らせが届いていない実測・使い回しを消した秒の実測は、なくさない
+    const must = same.some(([t]) => t >= hold) || cuts.some((c) => c >= hold), good = d && !cuts.length && T - d[0] <= 5000 ? [d[1], ...(i === secs ? v : [])] : v.length ? (must ? v : [null, ...v]) : [null];
+    yes(good.includes(got), `${id} の${i}秒：${got} 期待 ${J(good)}（${log}・心拍 ${J(beats[id])}・切断 ${J(ends6[id])}・知らせが止まった時刻 ${hold}・停止 ${stop}）`);
+  }
+  await cloudOn(p); await sync(p, 5); const all = ids.map((i) => col(s, i)), l = await lives(p, s.id); eq(l.map((q) => ids.map((i) => col(q, i))), [all], "iCloud"); yes(!l.some((q) => q.guess || q.pull || q.live || q.back), "iCloud に端末の中だけの項目がある"); await quiet(p);
+  const q = await boot(b, u, { db: [] }); await restore(q, l); const r = await one(q); eq(ids.map((i) => col(r, i)), all, "バックアップ"); await open(p); yes(await p.evaluate(() => !!document.querySelector("#pCard")), "画面"); eq(p.errs, [], "JSエラー");
 });
 
 (async () => {
