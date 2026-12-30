@@ -1112,8 +1112,8 @@ function backfill(ev) {
   if (r !== recording) {
     const adopt = e.live;
     if (adopt && !(last && adoptLive(e, ev))) return;
-    // iPhone 側に心拍の行が残っていない：直前の行に使った心拍（測った時刻・値・接続番号）は画面側も覚えている。これも本物の実測なので、同じように使う
-    if (last && ev.known === false) samples = [...samples, ...(e.recent || []).map((h) => [h.t, h.k.slice(4), h.v, h.link])];
+    // iPhone 側に心拍の行が残っていない：直前の行に使った心拍（測った時刻・値・接続番号）は画面側も覚えている。これも本物の実測なので、同じように使う（記録そのものが残っていないときは、数秒だけの記録を作らない）
+    if (last && ev.known === false && !e.blank) samples = [...samples, ...(e.recent || []).map((h) => [h.t, h.k.slice(4), h.v, h.link])];
     if (isObj(ev.cuts)) { e.cuts = ev.cuts; if (last) e.sure = true; }   // sure：停止までの切断が、全部分かっている
     checkCuts(e, samples);
     if (last && !e.sure && (ev.cutsLost || (adopt && ev.known === false))) blankUnsure(e, samples);
