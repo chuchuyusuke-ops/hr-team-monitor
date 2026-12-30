@@ -878,7 +878,7 @@ window.__nativeHR = (ev) => {
       if (ev.state === "ready" && Array.isArray(ev.items)) cloudMerge(ev.items);
       renderCloud(); break;
     case "cloudItem": { const at = cloud.on ? replyOf(ev) : null; if (at) cloudReceive(ev.name, ev.json, at); break; }
-    case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { at.end(); cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ
+    case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { at.end(); uncount(ev.name); cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ。読んだ回数には入れない（電波が戻ったら、すぐに読む）
     case "cloudWriteFailed":   // 書けなかった（exists：同じ名前で中身の違うファイルがもうある）。元のデータは端末にあるので、確かめてからやり直す
       cloud.seen.delete(ev.name); cloud.sent.delete(ev.name);
       { const id = Number(String(ev.name).split("__")[0]); if (ev.exists && cloud.ok.has(id)) setOk(id, null); for (const k of resent.keys()) if (String(k).startsWith(id + "|")) resent.delete(k); }   // 書けなかった分は、送った回数に入れない
@@ -2653,11 +2653,14 @@ const REPLY = 120000;
 const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && Date.now() - w.at < REPLY; };
 function cloudWant(name) {
   if (asking(name) || cloud.bad.has(name)) return;
-  if (tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }   // 読むたびに変更の印が変わるなど、いつまでも確かめ終わらないとき：11回目からは間をあける（最大10分）
+  // 読むたびに変更の印が変わるなど、いつまでも確かめ終わらないとき：11回目からは間をあける（最大10分）。1時間読んでいなければ、数え直す。読めなかった分・まだ入れられなかった分は数えない（uncount）
+  if (Math.abs(Date.now() - (resent.get("get|" + name)?.at || 0)) > 3600000) uncount(name);
+  if (tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }
   const mod = cloud.mods.get(name), reqs = [...(cloud.waiting.get(name)?.reqs || [])].slice(-20);
   cloud.waiting.set(name, { mod, at: Date.now(), reqs: new Map([...reqs, [++reqNo, mod]]) }); native({ cmd: "cloudGet", name, req: reqNo });
   waitFor(REPLY + 5000);
 }
+const uncount = (name) => resent.delete("get|" + name);
 const waitFor = (ms) => { if (!waitT) waitT = setTimeout(() => { waitT = 0; if (cloud.waiting.size) cloudStart(); }, ms); };
 const reading = () => { let n = 0; for (const k of cloud.waiting.keys()) if (asking(k)) n++; return n; };
 // 返事が、どの要求のものかを確かめる。{ mod：その中身の変更の印, now：いまの一覧と同じ中身か, end：待つのを終える（手元に合わせ終わるまでは、同じものを頼まない） }。頼んだ覚えのない番号（画面を読み直す前の要求など）なら null。
@@ -2918,7 +2921,8 @@ async function cloudReceive(name, json, at) {
   try { s = sanitizeSession(JSON.parse(json), []); } catch {}
   if (!m || !s || s.id !== Number(m[1])) { at.end(); if (at.now) cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）
   s.updatedAt = Number(m[2]); delete s.kept;
-  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { if (now()) { cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); resent.delete("get|" + name); } };
+  let used = false;   // 届いた中身を使い終わったか
+  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
   await serial(id, async () => {
     at.end();
     if (!cloud.on || (recording && recording.id === id) || unread.has(id)) return;
@@ -2931,6 +2935,7 @@ async function cloudReceive(name, json, at) {
     if (e) {   // 取り込み待ち：心拍は、iPhone 側の控えの実測を入れて確定するときに合わせる。それまでは取り込んだことにしない（元のファイルも消さない）
       cur = e.r; e.extra = e.extra || [];
       if (!e.extra.some((x) => x.name === name && x.mod === at.mod)) e.extra.push({ name, s, mod: at.mod });
+      used = true;
       if (memoBusy(id)) return;   // 書いている途中：確定するときに合わせる
       if (!takeRemote(cur, s)) return;
       await putPull(e);
@@ -2963,7 +2968,8 @@ async function cloudReceive(name, json, at) {
       s = n;
     }
     showNew(pulls.get(id)?.r || s);
-  }).catch((e) => { console.warn("cloud receive", e); cloudAgain(); });
+  }).catch((e) => { used = false; console.warn("cloud receive", e); cloudAgain(); });
+  if (!used) uncount(name);   // メモを書いている途中・保存先の不調などで、まだ入れられなかった：入れられるようになったら、すぐに読む
   await settle(id);
   nextCheck();
 }
