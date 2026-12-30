@@ -136,14 +136,19 @@ final class CloudStore: NSObject {
         write(Data(), to: url)
     }
 
+    /// 同じ名前で中身の違うファイルがもうあるときは、置きかえずに画面側へ知らせる（exists）。
+    /// 画面側がその中身を読んで、両方をまとめてから、別の名前で書き直す
     private func write(_ data: Data, to url: URL) {
         io.async { [weak self] in
             var coordError: NSError?
-            var ok = false
-            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { u in
-                ok = (try? data.write(to: u, options: .atomic)) != nil
+            var done = RecordFiles.Written.failed
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { u in
+                done = RecordFiles.write(data, to: u)
             }
-            if !ok { DispatchQueue.main.async { self?.onEvent?(["type": "cloudWriteFailed", "name": url.lastPathComponent]) } }
+            if done == .ok { return }
+            DispatchQueue.main.async {
+                self?.onEvent?(["type": "cloudWriteFailed", "name": url.lastPathComponent, "exists": done == .taken])
+            }
         }
     }
 

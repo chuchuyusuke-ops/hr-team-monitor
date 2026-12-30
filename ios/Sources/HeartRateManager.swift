@@ -48,6 +48,7 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
     private struct Buffer {
         var end: Double?          // 停止した時刻（記録中は nil）
         var samples: [[Any]] = [] // [時刻(ミリ秒), 心拍計ID, 心拍数, 接続番号]
+        var cuts: [String: [[Double]]] = [:]   // 停止した時点で分かっていた、それぞれの接続が切れた時刻
     }
     private var buffers: [Double: Buffer] = [:]
     private var current: Double?
@@ -167,44 +168,33 @@ final class HeartRateManager: NSObject, CBCentralManagerDelegate, CBPeripheralDe
         guard keep, var buffer = buffers[id] else { buffers[id] = nil; return }
         buffer.end = end
         buffer.samples.removeAll { ($0.first as? Double ?? 0) > end }
+        buffer.cuts = cutTimes()
         buffers[id] = buffer
-        let rows = buffer.samples
-        fileQueue.async {
-            guard let url = Self.fileURL(id), let data = try? JSONSerialization.data(withJSONObject: rows) else { return }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }
+        let rows = buffer.samples, cuts = buffer.cuts
+        fileQueue.async { if let dir = Self.folder { RecordFiles.save(id, rows: rows, cuts: cuts, in: dir) } }
+    }
+
+    /// 接続番号はアプリを開き直すと 0 に戻るので、切断の時刻は記録といっしょに残す
+    private func cutTimes() -> [String: [[Double]]] {
+        Dictionary(uniqueKeysWithValues: ends.map { ($0.key.uuidString, $0.value) })
     }
 
     /// 画面側が保存し終えた（または記録を消した）
     func recordingDone(id: Double) {
         guard current != id else { return }
         buffers[id] = nil
-        fileQueue.async { if let url = Self.fileURL(id) { try? FileManager.default.removeItem(at: url) } }
+        fileQueue.async { if let dir = Self.folder { RecordFiles.remove(id, in: dir) } }
     }
 
-    enum Stored {
-        case rows([[Any]])
-        case none         // 残っていない
-        case unreadable   // ファイルはあるのに今は読めない（消さずに、次に聞かれたときまた読む）
+    /// その記録の心拍と、切断の時刻
+    func samples(of id: Double) -> RecordFiles.Stored {
+        if let buffer = buffers[id] { return .rows(buffer.samples, cuts: buffer.end == nil ? cutTimes() : buffer.cuts) }
+        return fileQueue.sync { Self.folder.map { RecordFiles.load(id, in: $0) } ?? RecordFiles.Stored.none }
     }
 
-    /// その記録の心拍
-    func samples(of id: Double) -> Stored {
-        if let buffer = buffers[id] { return .rows(buffer.samples) }
-        return fileQueue.sync {
-            guard let url = Self.fileURL(id), FileManager.default.fileExists(atPath: url.path) else { return .none }
-            guard let data = try? Data(contentsOf: url),
-                  let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[Any]] else { return .unreadable }
-            return .rows(rows)
-        }
-    }
-
-    private static func fileURL(_ id: Double) -> URL? {
-        guard id > 0, id < 1e15 else { return nil }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+    private static var folder: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("recordings", isDirectory: true)
-            .appendingPathComponent("\(Int64(id)).json")
     }
 
     // MARK: - CBCentralManagerDelegate

@@ -121,16 +121,18 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
         case "recDone": if let id = (body["id"] as? NSNumber)?.doubleValue { heartRate.recordingDone(id: id) }
         case "getSamples":
             let since = (body["since"] as? NSNumber)?.doubleValue ?? 0
-            let known: Bool, rows: [[Any]]
+            let known: Bool, rows: [[Any]], cuts: [String: [[Double]]]?
             switch heartRate.samples(of: since) {
-            case .rows(let r): known = true; rows = r
-            case .none: known = false; rows = []
+            case .rows(let r, let c): known = true; rows = r; cuts = c
+            case .none: known = false; rows = []; cuts = nil
             case .unreadable: return   // 返事をしない（画面側は「取り込み待ち」のまま、また聞いてくる）
             }
             // since と seq は、画面側がどの記録・何回目の問い合わせへの返事かを見分けるために、そのまま返す。
-            // known：その記録の心拍がこちらに残っているか
-            emit(["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
-                  "known": known, "samples": rows])
+            // known：その記録の心拍がこちらに残っているか。cuts：その記録の間に接続が切れた時刻（分からなければ付けない）
+            var reply: [String: Any] = ["type": "samples", "since": since, "seq": (body["seq"] as? NSNumber)?.intValue ?? 0,
+                                        "known": known, "samples": rows]
+            if let cuts = cuts { reply["cuts"] = cuts }
+            emit(reply)
         case "pip": pip.configure(body)
         case "pipSupported": emit(["type": "pip", "supported": PipController.supported])
         case "pipStart": pip.startNow()
