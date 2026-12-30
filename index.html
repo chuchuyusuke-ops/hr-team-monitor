@@ -1345,7 +1345,7 @@ async function scanPulls() {
         if (!s) continue;
         if (Array.isArray(s.guess)) guesses.set(s.id, s.guess);
         if (s.pullTo || s.live) { if (!unread.has(s.id)) addPull(s); }
-        else if (!Array.isArray(s.guess) && Number.isSafeInteger(s.id)) checked.add(s.id);
+        else if (!Array.isArray(s.guess) && Number.isSafeInteger(s.id) && !pulls.has(s.id) && !unread.has(s.id)) checked.add(s.id);   // 控えだけが残っていて取り込み中の記録（前の版の途中保存には印がない）は、まだ終わっていない
       }
       keepNote(CHECK_KEY, JSON.stringify([...checked]));   // 途中で閉じられても、続きから
       if (pulls.size > before && i + 25 < todo.length) { askWait = 3000; askNative(); }   // 残りを読み終わるのを待たない
