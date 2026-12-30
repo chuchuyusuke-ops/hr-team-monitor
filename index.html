@@ -856,6 +856,7 @@ window.__nativeHR = (ev) => {
     case "state": {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
+      noteEnds(ev.id, ev.ends);
       if (ev.link < t.link) break;   // 前の接続の知らせが遅れて届いただけ
       checkLink(t, ev.link, ev.ends); releaseHold(t, ev.seq);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
@@ -919,10 +920,35 @@ function blankRow(r, k, off, v, at) {
   if (r === recording) liveRedo.push([k, off, v, at]);   // すぐあとに停止したときのために
   else if (e && e.r === r) { (e.redo = e.redo || []).push([k, off, v, at]); notePulls(); }
 }
-// 停止した記録：控えの接続番号から、毎秒の処理より前に切れていたと分かる行を空欄に戻す（切断の知らせより先に停止した・アプリを開き直したとき）
-function checkCuts(e, samples) {
-  for (const h of e.recent || []) {
-    if (samples.some(([t, id, , link]) => "ble:" + id === h.k && link > h.link && t > h.t && t <= h.at)) blankRow(e.r, h.k, h.off, h.v, h.at);
+// 停止した記録：毎秒の処理より前に切れていたと分かる行を空欄に戻す（切断の知らせより先に停止した・アプリを開き直したとき）。
+// 切れたと分かるもの：iPhone 側が記録といっしょに残した切断の時刻（e.cuts）・接続の知らせに付いてくる切断の時刻（linkEnds）・控えの接続番号。
+// 新しい実測が1つもなくても、切断の時刻だけで分かる。一度確かめた行は recent から外す（あとから入った実測を、もう一度消さない）
+const linkEnds = new Map();   // 心拍計 → [[接続番号, 切れた時刻], …]
+const crossed = (h, ends) => Array.isArray(ends) && ends.some((x) => Array.isArray(x) && x[0] === h.link && h.t <= x[1] && x[1] < h.at);
+function checkCuts(e, samples = []) {
+  const hit = (e.recent || []).filter((h) => crossed(h, e.cuts?.[h.k.slice(4)]) || crossed(h, linkEnds.get(h.k.slice(4)))
+    || samples.some(([t, id, , link]) => "ble:" + id === h.k && link > h.link && t > h.t && t <= h.at));
+  if (!hit.length) return;
+  e.recent = e.recent.filter((h) => !hit.includes(h));
+  for (const h of hit) blankRow(e.r, h.k, h.off, h.v, h.at);
+  notePulls();
+}
+// 確定したあとで、切断の知らせが遅れて届いた：確かめられていなかった行だけを空欄に直す
+const closed = new Map();   // 記録の番号 → 確かめられないまま確定した行
+function noteEnds(id, ends) {
+  if (!Array.isArray(ends)) return;
+  linkEnds.set(id, ends);
+  for (const e of pulls.values()) checkCuts(e);
+  for (const [rid, recent] of closed) {
+    const hit = recent.filter((h) => h.k === "ble:" + id && crossed(h, ends));
+    if (!hit.length) continue;
+    closed.set(rid, recent.filter((h) => !hit.includes(h)));
+    serial(rid, async () => {
+      const s = await db.get(rid), bad = s ? hit.filter((h) => s.hr[h.k]?.[s.t.lastIndexOf(h.off)] === h.v) : [];
+      if (!bad.length) return;
+      for (const h of bad) s.hr[h.k][s.t.lastIndexOf(h.off)] = null;
+      bump(s, nextVer(s)); await db.put(s);
+    }).then(() => settle(rid, true), () => {});
   }
 }
 let btState = "";
@@ -1033,7 +1059,7 @@ function backfill(ev) {
   const r = recording && mine(recording) ? recording : e && e.r;
   if (!r) return;
   // 停止までの分が手元にある記録は、最後の毎秒の処理より後（停止する直前）の心拍と、空欄に戻した行（e.redo）の実測だけを足す
-  if (r !== recording) checkCuts(e, samples);
+  if (r !== recording) { if (isObj(ev.cuts)) e.cuts = ev.cuts; checkCuts(e, samples); }
   const redo = (t, id) => (e.redo || []).some(([k, off, , at]) => k === "ble:" + id && t <= at && off === Math.round((t - r.start) / 1000));
   const n = mergeSamples(r, r !== recording && e.tail > 0
     ? samples.filter(([t, id]) => t > e.tail || redo(t, id)) : samples);
@@ -1054,6 +1080,13 @@ function serial(id, fn) {
   lines.set(id, q); q.then(() => { if (lines.get(id) === q) lines.delete(id); });
   return p;
 }
+// iPhone 側の控えがないとき、確かめられなかった心拍が残っているか：
+// 停止までの分が手元にない・空欄に戻したまま実測で埋まっていない行がある・最後の1秒を取り込めていない
+function unsolved(e) {
+  const r = e.r, last = r.t.length ? r.t[r.t.length - 1] : -1;
+  return !e.whole || !(e.tail > 0) || Math.round((e.to - r.start) / 1000) > last
+    || (e.redo || []).some(([k, off]) => { const i = r.t.lastIndexOf(off); return i < 0 || r.hr[k]?.[i] == null; });
+}
 // 停止した記録の心拍がそろった（lost：iPhone 側に残っていなかった）→ 確定して保存する
 async function finishPull(e, lost) {
   const r = e.r;
@@ -1066,7 +1099,7 @@ async function finishPull(e, lost) {
     let n = setNote({ ...r }, noteOf(r)), kept = r.kept || [];
     delete n.pullTo;
     n.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
-    if (lost && !e.whole) n.lost = true;   // 分かるように印を残す。持っている分は消さない
+    if (lost && unsolved(e)) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
     // 待っている間に届いた、ほかの端末の版の心拍を合わせる（元のファイルは iCloud にあるまま。片づけは settle が確かめてから行う）
     for (const x of e.extra || []) {
       const mine = n, res = mergeRec(plain(n), x.s);
@@ -1081,6 +1114,7 @@ async function finishPull(e, lost) {
     try { if (short) await db.del(r.id); else { bump(n, nextVer(n)); await db.put(n); } }
     catch { return "error"; }   // iPhone 側の分も残し、あとでやり直す
     become(r, n);
+    if (!e.cuts && e.recent?.length && !short) { closed.set(r.id, e.recent); if (closed.size > 5) closed.delete(closed.keys().next().value); }
     dropPull(r);
     return short ? "short" : r.lost ? "lost" : "saved";
   });
@@ -1118,6 +1152,7 @@ function removeSession(id, known, tellCloud) {
     for (const n of [...cloud.seen.keys()]) if (n.startsWith(id + "__")) cloud.seen.delete(n);
     if (restored.delete(id)) saveRestored();
     if (cloud.out.delete(id)) saveOut();
+    closed.delete(id);
     if (tellCloud) cloudForget(id, top);
     return true;
   });
