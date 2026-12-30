@@ -141,7 +141,7 @@
 ### GitHub での実行（すべて `271b286`）
 
 - 自動試験：[Record tests 52703303240](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52703303240)　**成功**（画面310件・Swift 46件）
-- iOS の確認ビルド：[#77（52703313820）](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52703313820)　<!--B-->実行中（TestFlight への送信なし）<!--/B-->
+- iOS の確認ビルド：[#77（52703313820）](https://github.com/chuchuyusuke-ops/hr-team-monitor/actions/runs/52703313820)　**成功**（`UPLOAD: no`。書き出しまでで、TestFlight へは送っていません。ウォッチのアプリも一緒に作っています）
 
 ## 保存済みデータへの影響・前の版との互換性
 
