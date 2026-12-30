@@ -93,10 +93,11 @@ final class CloudStore: NSObject {
                   let p = Self.parse(name) else { continue }
             // up：iCloud に送り終わったか（画面側は、送り終わるまで同じ記録の古いファイルを片づけない）
             let up = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? false
-            // mod：中身の変更時刻と大きさ。同じ名前のまま中身が入れかわったとき、画面側が読み直すのに使う（変わらない間は、一度確かめたファイルを読み直さない）
-            let date = (item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date)?.timeIntervalSince1970 ?? 0
-            let size = (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value ?? 0
-            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name, "up": up, "mod": "\(Int64(date))-\(size)"])
+            // mod：中身の変更の印。同じ名前のまま中身が入れかわったとき、画面側が読み直すのに使う（変わらない間は、一度確かめたファイルを読み直さない）
+            let mod = RecordFiles.mod(date: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date,
+                                      size: (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value ?? 0,
+                                      conflict: item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool ?? false)
+            items.append(["id": p.id, "t": p.t, "del": p.del, "name": name, "up": up, "mod": mod])
         }
         q.enableUpdates()
         onEvent?(["type": "cloud", "state": "ready", "items": items])

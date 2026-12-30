@@ -84,6 +84,12 @@ enum RecordFiles {
         try? FileManager.default.removeItem(at: cutsURL(id, dir))
     }
 
+    /// ファイルの中身が変わったかを見分ける印：変更の時刻（100万分の1秒）と大きさ。同じ秒のうちに、同じ大きさの別の中身に変わっても分かるように、秒で切り捨てない。
+    /// 時刻が分からないときは 0（画面側は、秒までしか分からない印と同じように扱い、間をおいてもう一度中身を確かめる）。conflict：iCloud が、同じ名前の別の中身を見つけている
+    static func mod(date: Date?, size: Int64, conflict: Bool = false) -> String {
+        "\(Int64(((date?.timeIntervalSince1970 ?? 0) * 1_000_000).rounded()))-\(size)" + (conflict ? "-c" : "")
+    }
+
     /// iCloud の同じ名前の場所に、いま何があるか
     enum Existing { case nothing, same, different }
 
