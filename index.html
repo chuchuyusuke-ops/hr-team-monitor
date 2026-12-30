@@ -2214,7 +2214,7 @@ function needTwice(id, f) {
   const e = cloud.ok.get(id);
   if (e.due || e.n >= 2 || exact(f.mod)) return;
   if (Math.abs(Date.now() - e.at) >= 20000 || (f.mod !== undefined && e.at < bootAt)) readAgain(id, f);
-  else if (!twiceT) twiceT = setTimeout(() => { twiceT = 0; cloudStart(); }, 21000);
+  else if (!twiceT && f.mod !== undefined) twiceT = setTimeout(() => { twiceT = 0; cloudStart(); }, 21000);
 }
 // 画面で開いた記録を、もう一度確かめる
 function checkOpened(id) {
