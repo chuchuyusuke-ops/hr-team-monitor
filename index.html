@@ -2071,7 +2071,7 @@ function addKept(list, s) {
   return list.some((x) => sig(plain(x)) === g) ? list : [...list, k];
 }
 const fileOf = (s) => `${s.id}__${verOf(s)}.json`;
-// 画面で書いていて、まだ保存していない入力（記録の番号 → { photos：写真も直したか, fail：保存に失敗した記録 }）。保存できるまで、ほかの端末の内容で上書きしない
+// 画面で書いていて、まだ保存していない入力（記録の番号 → { photos：写真も直したか, base：直す前のメモ, fail：保存に失敗した記録 }）。直すたびに新しいものに入れ替わる。保存できるまで、ほかの端末の内容で上書きしない
 const edits = new Map();
 // 保存に失敗した入力：画面を移っても持っておき、保存できるまでやり直す。メモの文字は、アプリを閉じても残るように別の場所にも書いておく
 const DRAFT_KEY = "hrTeamMonitor.memoDrafts.v1";
@@ -2085,7 +2085,7 @@ function setDraft(id, d) {
 function saveFailed(s) {
   const m = edits.get(s.id) || { photos: false };
   m.fail = s; edits.set(s.id, m);
-  setDraft(s.id, { memo: s.memo || "", at: Math.max(Date.now(), verOf(s)), ...(s.memoOnly ? { start: s.start } : {}) });
+  setDraft(s.id, { memo: s.memo || "", at: Math.max(Date.now(), noteOf(s)), ...(typeof m.base === "string" ? { base: m.base } : {}), ...(s.memoOnly ? { start: s.start } : {}) });
 }
 const editDone = (id, m) => { if (edits.get(id) === m) { edits.delete(id); setDraft(id, null); return true; } return false; };   // 保存中に続きを書いていたら、その分はまだ
 let retrying = false;
@@ -2094,8 +2094,8 @@ async function retryEdits() {
   retrying = true;
   try {
     for (const [id, m] of [...edits]) {
-      if (!m.fail) continue;
-      try { await saveSession(m.fail); } catch { continue; }
+      if (!m.fail || edits.get(id) !== m) continue;   // 前の記録を保存している間に、消された・書き直された
+      try { if (!(await saveSession(m.fail, m))) continue; } catch { continue; }
       if (!editDone(id, m)) continue;
       if (openSid === id && reviewMode === "session" && $("memoSaved")) $("memoSaved").textContent = "保存しました ✓";
       if (cloud.later) { cloud.later = false; cloudStart(); }
@@ -2103,16 +2103,21 @@ async function retryEdits() {
   } finally { retrying = false; }
 }
 setInterval(retryEdits, 5000);
-// 前回、保存できないまま閉じられたメモ。そのあとで直された記録には入れない
+// 前回、保存できないまま閉じられたメモを、もう一度保存する。
+// メモが直す前のまま（心拍だけが新しくなった）なら、そのまま入れる。ほかで直されていて、どちらを残すか決められないときは、両方の文を残す
 async function loadDrafts() {
   for (const [key, d] of Object.entries(readDrafts())) {
     const id = Number(key);
     if (!Number.isSafeInteger(id) || !d || typeof d.memo !== "string" || edits.has(id)) continue;
     let s = pulls.get(id)?.r;
     try { s = s || await db.get(id); } catch { setTimeout(loadDrafts, 5000); return; }   // 今は読めない：あとでもう一度
-    if (!s && Number.isFinite(d.start)) s = { id, start: d.start, end: d.start, t: [], hr: {}, people: {}, memoOnly: true, photos: [], updatedAt: id };
-    if (!s || d.at < verOf(s) || goneAt(id) >= d.at) { setDraft(id, null); continue; }
-    s.memo = d.memo; edits.set(id, { photos: false, fail: s });
+    if (!s && Number.isFinite(d.start) && !(goneAt(id) >= d.at)) s = { id, start: d.start, end: d.start, t: [], hr: {}, people: {}, memoOnly: true, photos: [], updatedAt: id };
+    if (!s) { if (goneAt(id)) setDraft(id, null); continue; }
+    const now = s.memo || "";
+    const mine = typeof d.base === "string" ? d.base === now : d.at >= noteOf(s);
+    if (now === d.memo || (!mine && now.includes(d.memo))) { setDraft(id, null); continue; }   // もう入っている（空にしただけの下書きで、ほかで書いた文を消さない）
+    s.memo = mine || d.memo.includes(now) ? d.memo : `${now}\n\n（保存できていなかったメモ）\n${d.memo}`;
+    edits.set(id, { photos: false, base: now, fail: s });
   }
   retryEdits();
 }
@@ -2714,18 +2719,20 @@ function bindMemo(s) {
   let saved = !s.memoOnly;   // メモだけの記録は、何か書くまで保存しない
   let timer = null;
   const mark = (t) => { const el = $("memoSaved"); if (el) el.textContent = t; };
+  let base = s.memo || "";   // 最後に保存できているメモ（保存に失敗したまま閉じたとき、ほかで直されたかを見分ける）
   const save = async () => {
     clearTimeout(timer); timer = null;
-    const mine = edits.get(s.id);
+    const mine = edits.get(s.id), text = s.memo || "";
     if (s.memoOnly && !saved && !(s.memo || "").trim() && !s.photos.length) return;
     try {
-      await saveSession(s); saved = true; mark("保存しました ✓");
-      editDone(s.id, mine);
+      if (!(await saveSession(s, mine))) return;   // 待つ間に消した・続きを書いた（続きの分は、このあと保存する）
+      saved = true; base = text;
+      if (editDone(s.id, mine) || !mine) mark("保存しました ✓"); else if (edits.has(s.id)) edits.get(s.id).base = text;
     }
-    catch (e) { saveFailed(s); mark("まだ保存できていません"); toast("まだ保存できていません。書いた内容は残っています。アプリを開いたままにすると、自動でやり直します"); }
+    catch (e) { if (s.gone || (mine && !edits.has(s.id))) return; saveFailed(s); mark("まだ保存できていません"); toast("まだ保存できていません。書いた内容は残っています。アプリを開いたままにすると、自動でやり直します"); }
   };
   const ta = $("memoText");
-  const edited = (photos) => edits.set(s.id, { photos: photos || !!edits.get(s.id)?.photos });
+  const edited = (photos) => { if (s.gone) return; const p = edits.get(s.id); edits.set(s.id, { photos: photos || !!p?.photos, base: p ? p.base : base }); };
   ta.oninput = () => { s.memo = ta.value; edited(false); mark("…"); clearTimeout(timer); timer = setTimeout(save, 700); };
   ta.onblur = async () => {
     if (timer) await save();
@@ -2738,10 +2745,11 @@ function bindMemo(s) {
     const old = new Date(s.start);
     s.start = s.end = new Date(y, m - 1, d, old.getHours(), old.getMinutes()).getTime();
     $("rvTitle").textContent = fmtDay(s.start);
-    save();
+    edited(false); save();
   };
+  const box = $("memoPhotos");
   const drawPhotos = () => {
-    const box = $("memoPhotos");
+    if (!box.isConnected) return;   // 写真を読み込んでいる間に、ほかの画面へ移った（保存だけ続ける）
     box.innerHTML = s.photos.map((src, i) => `<div class="ph" data-i="${i}"><button data-del="${i}">✕</button></div>`).join("") +
       `<div class="addPh" id="addPh">📷<br>写真を追加</div>`;
     // 画像は HTML に書きこまず、確かめてから style に入れる（読めない写真は空のまま。消すボタンは使える）
@@ -2768,7 +2776,7 @@ function bindMemo(s) {
   };
   drawPhotos();
   // ほかの端末の内容が入ったとき：書いていなければメモ欄も新しい内容にする
-  memoView = { id: s.id, refresh: () => { if (!Array.isArray(s.photos)) s.photos = []; if (!edits.has(s.id) && ta.value !== (s.memo || "")) ta.value = s.memo || ""; drawPhotos(); } };
+  memoView = { id: s.id, refresh: () => { if (!Array.isArray(s.photos)) s.photos = []; if (!edits.has(s.id)) { base = s.memo || ""; if (ta.value !== base) ta.value = base; } drawPhotos(); } };
   // 戻るとき、書きかけを確実に保存
   $("rvBack").onclick = async () => { if (timer) await save(); openHistory(); };
 }
