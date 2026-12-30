@@ -2649,8 +2649,8 @@ function cloudPut(s, t) {
 }
 // ファイルを読むのを頼む。要求の番号ごとに、頼んだときの変更の印（一覧にあった mod）を覚える：待つ間に同じ名前の中身が変わることがある。
 // 印が変わったら、前の返事を待たずに新しい中身を頼む。返事が2分来なければ（アプリが裏にいて届かなかったなど）、もう一度頼む。
-// 番号は時刻から始める：画面を読み直す前に頼んだ要求の、遅い返事と取り違えない
-let reqNo = Date.now(), waitT = 0;
+// 番号は時刻から始める：画面を読み直す前に頼んだ要求の、遅い返事と取り違えない。reqFrom までの番号（読み直す前・同期をオフにする前の要求）への返事は、受け取らない
+let reqNo = Date.now(), reqFrom = reqNo, waitT = 0;
 const REPLY = 120000;
 const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && Date.now() - w.at < REPLY; };
 function cloudWant(name) {
@@ -2666,13 +2666,14 @@ const uncount = (name) => resent.delete("get|" + name);
 const waitFor = (ms) => { if (!waitT) waitT = setTimeout(() => { waitT = 0; if (cloud.waiting.size) cloudStart(); }, ms); };
 const reading = () => { let n = 0; for (const k of cloud.waiting.keys()) if (asking(k)) n++; return n; };
 // 返事が、どの要求のものかを確かめる。{ mod：その中身の変更の印, now：いまの一覧と同じ中身か, end：待つのを終える（手元に合わせ終わるまでは、同じものを頼まない） }。頼んだ覚えのない番号（画面を読み直す前の要求など）なら null。
+// この画面が頼んだものなら、遅れて届いた・もう一度届いた返事でも、中身は捨てずに合わせる（now でない）：iCloud のファイルは、もう別の中身に変わっているかもしれない
 // いまの一覧と同じ中身への返事でなければ、確かめ終わったことにはせず、新しいほうの返事をあと3秒だけ待って頼み直す
 function replyOf(ev) {
-  const w = cloud.waiting.get(ev.name), known = ev.req === undefined || !!w?.reqs.has(ev.req);
-  const mod = !w ? cloud.mods.get(ev.name) : ev.req === undefined ? w.mod : w.reqs.get(ev.req), now = known && mod === cloud.mods.get(ev.name);
+  const w = cloud.waiting.get(ev.name), old = ev.req === undefined, mine = old || (ev.req > reqFrom && ev.req <= reqNo);   // old：番号のない返事
+  const mod = old ? (w ? w.mod : cloud.mods.get(ev.name)) : w?.reqs.get(ev.req), now = (old || !!w?.reqs.has(ev.req)) && mod === cloud.mods.get(ev.name);
   if (w) w.reqs.delete(ev.req);
   if (w && !now) { w.at = Math.min(w.at, Date.now() - REPLY + 3000); clearTimeout(waitT); waitT = 0; waitFor(3500); }
-  return known ? { mod, now, end: () => { if (now && cloud.waiting.get(ev.name) === w) cloud.waiting.delete(ev.name); } } : null;
+  return mine ? { mod, now, end: () => { if (now && cloud.waiting.get(ev.name) === w) cloud.waiting.delete(ev.name); } } : null;
 }
 // 読めない・書けないものがある：間をあけて、もう一度一覧から確かめる（30秒、1分、2分…、最大10分おき）
 let againT = 0, againWait = 30000;
@@ -2696,7 +2697,7 @@ function setCloud(on) {
   cloud.on = on;
   try { localStorage.setItem(CLOUD_KEY, on ? "on" : "off"); } catch {}
   if (on) { cloud.state = "checking"; native({ cmd: "cloudStart" }); }
-  else { cloud.state = "off"; cloud.waiting.clear(); cloud.sent.clear(); cloud.again = null; cloud.check = []; native({ cmd: "cloudStop" }); }   // 待っていた返事はもう受け取らない。次にオンにしたとき、必要な分を頼み直す
+  else { cloud.state = "off"; cloud.waiting.clear(); reqFrom = reqNo; cloud.sent.clear(); cloud.again = null; cloud.check = []; native({ cmd: "cloudStop" }); }   // 待っていた返事はもう受け取らない。次にオンにしたとき、必要な分を頼み直す
   renderCloud();
 }
 function renderCloud() {
@@ -2928,7 +2929,7 @@ async function cloudReceive(name, json, at) {
   }
   s.updatedAt = Number(m[2]); delete s.kept;
   let used = false;   // 届いた中身を使い終わったか
-  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
+  const id = s.id, now = () => at.now && at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
   await serial(id, async () => {
     at.end();
     if (!cloud.on || (recording && recording.id === id) || unread.has(id)) return;
@@ -2940,7 +2941,7 @@ async function cloudReceive(name, json, at) {
     const e = pulls.get(id);
     if (e) {   // 取り込み待ち：心拍は、iPhone 側の控えの実測を入れて確定するときに合わせる。それまでは取り込んだことにしない（元のファイルも消さない）
       cur = e.r; e.extra = e.extra || [];
-      if (!e.extra.some((x) => x.name === name && x.mod === at.mod)) e.extra.push({ name, s, mod: at.mod });
+      if (!e.extra.some((x) => x.name === name && x.mod === at.mod && sig(x.s) === sig(s))) e.extra.push({ name, s, mod: at.mod });
       used = true;
       if (memoBusy(id)) return;   // 書いている途中：確定するときに合わせる
       if (!takeRemote(cur, s)) return;
