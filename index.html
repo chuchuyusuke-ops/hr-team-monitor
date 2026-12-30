@@ -2178,10 +2178,10 @@ function mergeRec(a, b) {
   const rank = Math.max(hrRank(a), hrRank(b));
   if (rank === 2) m.stopped = Math.max(hrRank(a) === 2 ? a.stopped : 0, hrRank(b) === 2 ? b.stopped : 0);
   if (rank === 0) m.lost = true;
-  const keysOf = (t) => { const n = new Map(); return t.map((off) => { const c = n.get(off) || 0; n.set(off, c + 1); return off + "#" + c; }); };   // 前の版には、同じ秒の行が2つある記録がある
+  const keysOf = (t) => { const n = new Map(); return t.map((off) => { const c = n.get(off) || 0; n.set(off, c + 1); return off + "#" + c; }); }, nth = (k) => Number(k.slice(k.indexOf("#") + 1));   // 前の版には、同じ秒の行が2つある記録がある
   const ak = keysOf(a.t), bk = keysOf(b.t), ai = new Map(ak.map((k, i) => [k, i])), bi = new Map(bk.map((k, i) => [k, i]));
   const rows = [...ak.map((k, i) => [a.t[i], i, bi.get(k) ?? -1, k]), ...bk.map((k, j) => [b.t[j], -1, j, k]).filter((q) => !ai.has(q[3]))];
-  rows.sort((p, q) => p[0] - q[0] || (p[3] < q[3] ? -1 : 1));
+  rows.sort((p, q) => p[0] - q[0] || nth(p[3]) - nth(q[3]));   // 同じ秒の中は、出てきた順（数として比べる）
   m.t = rows.map((q) => q[0]);
   const qa = baseOf(a), qb = baseOf(b), sure = {};
   for (const k of new Set([...Object.keys(a.hr), ...Object.keys(b.hr)])) {
