@@ -1177,7 +1177,7 @@ async function finishPull(e, lost) {
     for (const x of e.extra || []) {
       const mine = n, res = mergeRec(plain(n), x.s);
       if (res.lossA) kept = addKept(kept, mine);
-      if (res.lossB && cloud.mods.get(x.name) !== x.mod) kept = addKept(kept, x.s);   // そのファイルの中身は、もう変わっている
+      if (res.lossB) kept = addKept(kept, x.s);   // iCloud の版のほうを使わなかったときも同じ（cloudReceive と同じ決まり）
       n = { ...res.m, updatedAt: verOf(mine) };
     }
     if (kept.length) n.kept = kept;
@@ -2916,7 +2916,7 @@ async function sendKept(s, me, live, mine, hold) {
   return { s: n, ok, room };
 }
 // iCloud から届いた1件を、記録として確かめてから保存する（バックアップから戻すときと同じ確認）
-// now でない：頼んだあとに、同じ名前の中身が変わっていた。届いた中身は合わせるが、いまのファイルを確かめたことにはしない（もう一度読む）。その中身はもう iCloud にないかもしれないので、使わなかった元データは手元に残す
+// now でない：頼んだあとに、同じ名前の中身が変わっていた。届いた中身は合わせるが、いまのファイルを確かめたことにはしない（もう一度読む）
 async function cloudReceive(name, json, at) {
   const m = /^(\d{1,16})__(\d{1,16})\.json$/.exec(name);
   let s;
@@ -2963,10 +2963,10 @@ async function cloudReceive(name, json, at) {
       const was = noteOf(cur), n = !same ? carry({ ...res.m }, cur) : noteOf(res.m) > was ? setNote(holdMemo({ ...cur }, was), noteOf(res.m)) : setNote({ ...cur }, was);
       const v = got && s.updatedAt >= verOf(cur) ? s.updatedAt : same ? verOf(cur) : nextVer(n);
       n.updatedAt = v;
-      // 手元の値を使わない・どちらが正しいか決められない：手元の元データを、同じ保存の中に残す
+      // どちらかの値を使わず、どちらが正しいか決められない：使わなかったほうの元データを、同じ保存の中に残す。
+      // iCloud の版のほうを使わなかったときも同じ：iCloud のファイルは、確かめ終わる前に、同じ名前のまま中身が変わる・前の削除の印や前の版のアプリに片づけられることがある。本体も元データも iCloud にそろったと確かめたら外す（finish）
       let kept = res.lossA ? addKept(cur.kept || [], cur) : cur.kept || [];
-      // 戻した記録を守っている間は、iCloud の版のほうを使わなかったときも、その元データを手元に残す：前の削除の印が届くと、iCloud のファイルは片づけられる
-      if (res.lossB && (isBack(cur) || !now())) kept = addKept(kept, s);
+      if (res.lossB) kept = addKept(kept, s);
       if (kept.length) n.kept = kept;
       // 手元の中身が変わらなくても、元データを残すことにしたときは保存する（保存を省くと、使わなかった版がどこにも残らない）
       if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur) || kept.length !== (cur.kept || []).length) await db.put(n);
