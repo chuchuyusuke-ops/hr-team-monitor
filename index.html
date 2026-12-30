@@ -2787,7 +2787,7 @@ function settle(id, ask) {
       if (!h) { hold = true; if (ask) cloudWant(x.name); else if (!reading()) cloudAgain(); continue; }
       if (!h.keep) { top = Math.max(top, x.t); done.push(x); }
     }
-    s = await sendKept(s, me, live, mine);
+    const kept = await sendKept(s, me, live, mine, hold); s = kept.s;
     const at = live.find((x) => x.name === fileOf(s));
     if (hold && (at || !cloud.out.has(id))) return;   // 人が直した版（送ったのに一覧にない）は、新しい名前が決まっているので送り直してよい
     if (!hold && (!at || verOf(s) < top || cloud.seen.get(at.name).sig !== mine)) {
@@ -2801,16 +2801,14 @@ function settle(id, ask) {
     if (hold) { cloudSend(s); return; }
     return finish(s, at);
     async function finish(s, at) {
-      if (at.up === false) return;   // まだ送っている途中
-      // 使わなかった元データ（s.kept）がまだ残っている間は、送り終わったことにせず、戻した記録を守る印も外さない。
-      // 本体だけを確かめて外すと、そのあとに届いた前の削除の印で、まだ送れていない元データごと消えてしまう
-      if (!(s.kept && s.kept.length)) {
-        if (s.back) { s = { ...s }; delete s.back; await db.put(s); }
-        againWait = 30000;
-        if (cloud.out.delete(id)) saveOut();
-        if (restored.delete(id)) saveRestored();
-        setOk(id, at);
-      } else cloudAgain();
+      // 使わなかった元データ（s.kept）があれば、本体と元データの全部が、同じ一覧の中で「送り終わり、読んで確かめた」になるまで、手元の元データも、戻した記録を守る印も、古いファイルも、何も片づけない。
+      // 確かめた分から順に外すと、そのあとに届いた前の削除の印で、本体だけが新しい版で送り直され、元データが消えてしまう
+      if (at.up === false || !kept.ok) { cloudAgain(); return; }
+      if (s.back || s.kept) { s = { ...s }; delete s.back; delete s.kept; await db.put(s); }   // 元データと守る印は、1回の保存でいっしょに外す（失敗したら、両方とも残る）
+      againWait = 30000;
+      if (cloud.out.delete(id)) saveOut();
+      if (restored.delete(id)) saveRestored();
+      setOk(id, at);
       const rm = new Set(list.filter((x) => x.name !== at.name && (x.del || x.t <= goneAt(id) || done.includes(x))));
       // 残す元データどうしで、新しいほうが古いほうの内容をすべて含んでいれば、古いほうはいらない（増え続けないように）
       const keep = live.filter((x) => x.name !== at.name && cloud.seen.get(x.name)?.keep && cloud.seen.get(x.name).s);
@@ -2822,30 +2820,35 @@ function settle(id, ask) {
     }
   }).catch((e) => { console.warn("cloud settle", e); cloudAgain(); });
 }
-// 食い違いで使わなかった元データ（s.kept）を、別のファイルとして iCloud に残す。読んで確かめられたら、記録の中からは外す。
-// 送れない間・アプリを閉じている間も、記録の中に残っているので、次の確認でまた送る
-async function sendKept(s, me, live, mine) {
-  if (!s.kept || !s.kept.length) return s;
+// 食い違いで使わなかった元データ（s.kept）を、別のファイルとして iCloud に残す。ok：全部が、送り終わって、読んで確かめられた。
+// 確かめられても、ここでは記録の中から外さない（本体も確かめられたときに、finish がまとめて外す）。送れない間・アプリを閉じている間も、記録の中に残っているので、次の確認でまた送る
+async function sendKept(s, me, live, mine, hold) {
+  if (!s.kept || !s.kept.length) return { s, ok: true };
   const used = new Set((cloud.files.get(s.id)?.list || []).map((x) => x.name)), left = [];
+  let ok = true;
   for (const k of s.kept) {
     const p = plain(k), g = sig(p);
     if (covers(me, p, mine) === "yes") continue;   // あとから届いた確かな版で、食い違いがなくなった
+    left.push(k);
     const at = live.find((x) => cloud.seen.get(x.name)?.sig === g);
     if (at && at.up !== false) continue;
-    left.push(k);
+    ok = false;
     if (at) continue;
     let t = Math.min(verOf(k), verOf(s) - 1);
-    if (t <= goneAt(s.id)) t = verOf(s) - 1;   // 前の削除の印より古い時刻では、ほかの端末に片づけられる
+    if (t <= goneAt(s.id)) {   // 前の削除の印より古い時刻では、ほかの端末に片づけられる
+      if (hold) continue;   // もう送ってあるかもしれない（名前は本体の版で変わる）：iCloud の版を全部読んでから決める
+      t = verOf(s) - 1;
+    }
     while (cloud.seen.has(`${s.id}__${t}.json`)) t--;   // 別の中身のファイルがある名前は使わない
     const name = `${s.id}__${t}.json`;
     if (used.has(name) || t <= goneAt(s.id)) continue;   // まだ読んでいない同じ名前がある：読んで確かめるまで待つ
     used.add(name);
     cloudPut(k, t);
   }
-  if (left.length === s.kept.length) return s;
+  if (left.length === s.kept.length) return { s, ok };
   const n = { ...s, kept: left }; if (!left.length) delete n.kept;
   await db.put(n);
-  return n;
+  return { s: n, ok };
 }
 // iCloud から届いた1件を、記録として確かめてから保存する（バックアップから戻すときと同じ確認）
 async function cloudReceive(name, json) {
@@ -2890,7 +2893,9 @@ async function cloudReceive(name, json) {
       const v = got && s.updatedAt >= verOf(cur) ? s.updatedAt : same ? verOf(cur) : nextVer(n);
       n.updatedAt = v;
       // 手元の値を使わない・どちらが正しいか決められない：手元の元データを、同じ保存の中に残す
-      const kept = res.lossA ? addKept(cur.kept || [], cur) : cur.kept || [];
+      let kept = res.lossA ? addKept(cur.kept || [], cur) : cur.kept || [];
+      // 戻した記録を守っている間は、iCloud の版のほうを使わなかったときも、その元データを手元に残す：前の削除の印が届くと、iCloud のファイルは片づけられる
+      if (res.lossB && isBack(cur)) kept = addKept(kept, s);
       if (kept.length) n.kept = kept;
       if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur)) await db.put(n);
       if (!later) cloud.seen.set(name, { sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
