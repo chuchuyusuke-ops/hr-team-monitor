@@ -1,4 +1,4 @@
-// 心拍記録の正確性とデータ消失の試験（第7回レビュー N1〜N4 と、その周り）。
+// 心拍記録の正確性とデータ消失の試験（第7回レビュー N1〜N4・第8回レビュー R1〜R8 と、その周り）。
 // 本物の画面（index.html）・IndexedDB・localStorage・ページの再読み込みを使い、iPhone 側（Swift）と iCloud と時計だけを模擬する。
 // 使い方：node tests/records.test.js [名前の一部]   別の版を試すとき：PAGE=/path/to/index.html node tests/records.test.js
 // データはすべて架空。配布するアプリには入らない。
@@ -11,8 +11,8 @@ let bad = 0;
 function fake() {
   localStorage.setItem("hrPro", "1");
   const si = window.setInterval; window.setInterval = (f, ms, ...a) => si(f.name === "tick" ? () => { window.tickAt = Date.now(); f(); } : f, ms, ...a);
-  const G = window.G = { dev: {}, recs: {}, cur: null, seq: 0, hold: false, asks: [], done: [], cuts: true, files: {}, up: true, failGet: false, holdGet: false, gets: [], puts: [], removed: [], ...JSON.parse(sessionStorage.G || "{}") };
-  window.keep = () => { sessionStorage.G = JSON.stringify({ dev: G.dev, recs: G.recs, files: G.files, done: G.done, removed: G.removed, puts: G.puts }); };
+  const G = window.G = { dev: {}, recs: {}, cur: null, seq: 0, hold: false, asks: [], done: [], cuts: true, files: {}, up: true, failGet: false, holdGet: false, gets: [], puts: [], removed: [], failPut: 0, badGet: [], strict: false, log: null, ...JSON.parse(sessionStorage.G || "{}") };
+  window.keep = (more) => { sessionStorage.G = JSON.stringify({ dev: G.dev, recs: G.recs, files: G.files, done: G.done, removed: G.removed, puts: G.puts, strict: G.strict, log: G.log, failPut: G.failPut, ...more }); };
   // 保存先の故障：fail = { get / put / getAll / delete: 残り回数 }。どれも本物のトランザクションを中断する
   window.fail = {}; const O = IDBObjectStore.prototype;
   for (const k of ["get", "put", "getAll", "delete"]) { const real = O[k]; O[k] = function (...a) { if (fail[k] > 0) { fail[k]--; const r = real.apply(this, a); this.transaction.abort(); return r; } return real.apply(this, a); }; }
@@ -22,7 +22,7 @@ function fake() {
   window.add = (id) => { G.dev[id] = { link: 0, on: true }; state(id); };
   window.cutJoin = (id) => { const x = G.dev[id]; (x.ends = x.ends || []).push([x.link, Date.now()]); x.link++; x.on = false; state(id); x.on = true; state(id); };
   window.hr = (id, bpm, quiet) => { const x = G.dev[id], t = Date.now(); if (G.cur) G.recs[G.cur].push([t, id, bpm, x.link]); if (!quiet) send({ type: "hr", id, bpm, contact: true, rr: [], link: x.link, seq: G.seq, t }, 0); };
-  window.answer = () => { const a = G.asks[G.asks.length - 1], r = G.recs[a[0]]; window.__nativeHR(JSON.parse(JSON.stringify({ type: "samples", since: a[0], seq: a[1], known: !!r, samples: r || [] }))); };
+  window.answer = () => { const a = G.asks[G.asks.length - 1], r = G.recs[a[0]]; window.__nativeHR(JSON.parse(JSON.stringify({ type: "samples", since: a[0], seq: a[1], known: !!r, samples: r || [], ...(G.log ? { cuts: G.log } : {}) }))); };
   window.list = () => window.__nativeHR({ type: "cloud", state: "ready", items: Object.keys(G.files).map((n) => { const m = /^(\d+)__(\d+)\.(json|del)$/.exec(n); return { id: m[1], t: m[2], del: m[3] === "del", name: n, up: G.up }; }) });
   window.file = (s) => { G.files[`${s.id}__${s.updatedAt}.json`] = JSON.stringify(s); };
   window.webkit = { messageHandlers: { hr: { postMessage: (m) => {
@@ -32,8 +32,8 @@ function fake() {
     if (m.cmd === "recStop") { G.cur = null; G.recs[m.id] = G.recs[m.id].filter((x) => x[0] <= m.end); }
     if (m.cmd === "recDone") { delete G.recs[m.id]; G.done.push(m.id); }
     if (m.cmd === "cloudStart") setTimeout(list, 5);
-    if (m.cmd === "cloudGet") { G.gets.push(m.name); if (!G.holdGet) setTimeout(() => window.__nativeHR(G.files[m.name] && !G.failGet ? { type: "cloudItem", name: m.name, json: G.files[m.name] } : { type: "cloudItemFailed", name: m.name }), 5); }
-    if (m.cmd === "cloudPut") { const n = `${m.id}__${m.t}.json`; G.files[n] = m.json; G.puts.push(n); }
+    if (m.cmd === "cloudGet") { G.gets.push(m.name); if (!G.holdGet) setTimeout(() => window.__nativeHR(G.files[m.name] && !G.failGet && !G.badGet.includes(m.name) ? { type: "cloudItem", name: m.name, json: G.files[m.name] } : { type: "cloudItemFailed", name: m.name }), 5); }
+    if (m.cmd === "cloudPut") { const n = `${m.id}__${m.t}.json`, no = G.failPut > 0, other = G.strict && G.files[n] !== undefined && G.files[n] !== m.json; G.tries = [...(G.tries || []), n]; if (no) G.failPut--; if (no || other) setTimeout(() => window.__nativeHR({ type: "cloudWriteFailed", name: n, exists: other }), 5); else { G.files[n] = m.json; G.puts.push(n); } }
     if (m.cmd === "cloudDel") G.files[`${m.id}__${m.t}.del`] = "";
     if (m.cmd === "cloudRemove") { delete G.files[m.name]; G.removed.push(m.name); }
   } } } };
@@ -57,7 +57,7 @@ const PNG = "data:image/png;base64,iVBORw0KGgo=";
 async function boot(b, base, o = {}) {
   const c = await b.newContext({ viewport: { width: 390, height: 844 } }), p = await c.newPage();
   p.errs = []; p.on("pageerror", (e) => p.errs.push(e.message)); p.on("dialog", (d) => d.accept());
-  await p.clock.install({ time: new Date(NOW) }); await p.addInitScript(fake);
+  await p.clock.install({ time: new Date(NOW - 5000) }); await p.clock.pauseAt(new Date(NOW)); await p.addInitScript(fake);   // 表示にかかった時間で、5秒ごとの「やり直し」の時機が変わらないように、先に時計を止める
   await p.goto(base); await p.clock.pauseAt(new Date(NOW + 5000));
   if (o.db) await p.evaluate((l) => idb(l), o.db);
   if (o.files) await p.evaluate((l) => l.forEach(file), o.files);
@@ -73,7 +73,7 @@ const open = async (p) => { await p.evaluate(() => document.querySelector('#tabs
 const type = (p, v) => p.evaluate((v) => { const t = document.querySelector("#memoText"); t.focus(); t.value = v; t.dispatchEvent(new Event("input")); }, v);
 const blur = (p) => p.evaluate(() => document.querySelector("#memoText").blur());
 const mark = (p) => p.evaluate(() => document.querySelector("#memoSaved")?.textContent);
-const reload = async (p) => { await p.evaluate(() => keep()); await p.reload(); await run(p, 300); };
+const reload = async (p, more) => { await p.evaluate((m) => keep(m), more || {}); await p.reload(); await run(p, 300); };
 const col = (s, k = "A") => s.hr["ble:" + k];
 const restore = async (p, list) => { await p.setInputFiles("#bkInput", { name: "b.json", mimeType: "application/json", buffer: Buffer.from(J({ app: "hr-team-monitor", version: 1, sessions: list })) }); await run(p, 300); };
 
@@ -96,7 +96,9 @@ async function n1(b, base, o) {
   await p.waitForTimeout(60); await at(9200); await p.waitForTimeout(30);
   eq((await G(p)).done.length, 0, "確定前の控えの片づけ");
   if (o.gone) await p.evaluate(() => { G.recs = {}; });
-  await reload(p); if (o.read) { await p.evaluate(() => { fail.put = 1; }); }
+  if (o.restart) await p.evaluate(() => { G.log = Object.fromEntries(Object.entries(G.dev).map(([k, x]) => [k, x.ends || []])); for (const k in G.dev) G.dev[k] = { link: 0, on: true }; });   // アプリごと閉じた：接続番号は 0 に戻り、切断の時刻は控えにだけ残る
+  await reload(p, o.late ? { cuts: false } : {}); if (o.late) { await run(p, 6000); await p.evaluate(() => { G.cuts = true; state("A"); state("B"); }); }
+  if (o.read) { await p.evaluate(() => { fail.put = 1; }); }
   await run(p, 12000); await run(p, 30000);
   const [s] = await db(p), g = await G(p);
   eq([col(s)[8], col(s)[9]], [167, o.want], "A の8・9秒"); eq(col(s, "B").slice(8, 10), [o.bWant ?? 128, 128], "B の8・9秒");
@@ -245,6 +247,164 @@ test("【互換】同じ秒の行が2つある前の版の記録も、そのま�
 test("【互換】確かめると直される形の古い記録でも、送り続けない", (b, u) => { const s = { ...full, end: ID + 5, stopped: undefined, hr: { "ble:A": up(63).map((v, i) => (i === 3 ? 5000 : v)) } }; return n2(b, u, [s], [s], (x) => { eq(x.t.length, 63, "行"); }); });
 test("【互換】Web版：メモの保存と一覧", async (b, u) => {
   const p = await boot(b, u + "?web", { db: [full] }); await open(p); await p.evaluate(() => { fail.get = 1; }); await type(p, "メモ"); await blur(p); await run(p, 60); yes(!/保存しました/.test(await mark(p)), "失敗したのに成功と出た"); await run(p, 12000); const [s] = await db(p); eq([s.memo, s.t.length], ["メモ", 63], "内容"); });
+
+// ======== 第8回レビュー R1〜R8 ========
+const texts = async (p) => { const g = await G(p), l = await db(p); return Object.values(g.files).filter(Boolean).concat(l.map((s) => J(s))); };   // iCloud と手元にある、記録の中身すべて
+const hearts = (j) => { const o = JSON.parse(j); return [o, ...(o.kept || [])].map((s) => col(s) || []); };
+const someHas = async (p, want) => (await texts(p)).some((j) => hearts(j).some((h) => J(h) === J(want)));
+const quiet = async (p, n = 6) => { const a = await G(p); await sync(p, n); const b = await G(p); yes(b.puts.length === a.puts.length && Object.keys(b.files).length === Object.keys(a.files).length, `そろったあとも送り続ける・ファイルが増える（${a.puts.length}→${b.puts.length}）`); };
+
+// ---- R1：最新の版を読めないまま、同じ名前で上書き ----
+const r1 = { mine: rec({ A: [171, 168, 155] }, { ...done, end: ID + 62200 }), old: rec({ A: [171, 168, 168] }, { lost: true, end: ID + 62200, updatedAt: ID + 68000 }), best: rec({ A: [171, 168, 155, 130] }, { ...done, end: ID + 62200, updatedAt: ID + 68001, memo: "最新のメモ" }) };
+for (const strict of [false, true]) test(`【R1】最新の4行を読めない間に古い版を受信 → 4行目の130が残る（iPhone 側が同じ名前を${strict ? "置きかえない" : "置きかえる"}）`, async (b, u) => {
+  const p = await boot(b, u, { db: [r1.mine], files: [r1.old, r1.best] }); await p.evaluate(([n, s]) => { G.badGet = [n]; G.strict = s; }, [fname(r1.best), strict]); await cloudOn(p); await sync(p, 2);
+  let g = await G(p); eq(g.files[fname(r1.best)], J(r1.best), "最新の版のファイル"); eq([g.removed, g.puts], [[], []], "読めない間に消した・送った");
+  await p.evaluate(() => { G.badGet = []; }); await sync(p, 6); const [s] = await db(p); eq([col(s), s.memo, !!s.lost], [[171, 168, 155, 130], "最新のメモ", false], "手元"); g = await G(p); eq(col(newest(g)), [171, 168, 155, 130], "iCloud"); eq(Object.keys(g.files).length, 1, "ファイルの数"); await quiet(p); });
+test("【R1】最新の版が読めないままアプリを閉じても、次に読めたときに130が残る", async (b, u) => {
+  const p = await boot(b, u, { db: [r1.mine], files: [r1.old, r1.best] }); await p.evaluate(() => { G.failGet = true; }); await cloudOn(p); await sync(p, 2); await reload(p); await sync(p, 5); eq(col((await db(p))[0]), [171, 168, 155, 130], "手元"); eq(col(newest(await G(p))), [171, 168, 155, 130], "iCloud"); });
+test("【R1】最新の版が読めない間に書いたメモは送り、あとで130と両方残る", async (b, u) => {
+  const p = await boot(b, u, { db: [r1.mine], files: [r1.old, r1.best] }); await p.evaluate((n) => { G.badGet = [n]; }, fname(r1.best)); await cloudOn(p); await open(p); await type(p, "手入力"); await blur(p); await run(p, 100); await sync(p, 3);
+  const g = await G(p); eq(g.files[fname(r1.best)], J(r1.best), "最新の版のファイル"); eq(newest(g).memo, "手入力", "送ったメモ"); await p.evaluate(() => { G.badGet = []; }); await sync(p, 6); const [s] = await db(p); eq([col(s), s.memo], [[171, 168, 155, 130], "手入力"], "手元"); eq(col(newest(await G(p))), [171, 168, 155, 130], "iCloud"); });
+test("【R1】一覧にまだ出ていない同じ名前のファイルがあっても、置きかえずに読み直してまとめる", async (b, u) => {
+  const p = await boot(b, u, { db: [r1.mine] }); await p.evaluate(() => { G.strict = true; }); await p.evaluate((s) => { file(s); window.hide = window.list; }, { ...r1.best, updatedAt: r1.mine.updatedAt }); await p.evaluate(() => document.querySelector("#cloudBtn").click());
+  await p.evaluate(() => window.__nativeHR({ type: "cloud", state: "ready", items: [] })); await run(p, 80); await sync(p, 6); const [s] = await db(p); eq([col(s), s.memo], [[171, 168, 155, 130], "最新のメモ"], "手元"); eq(col(newest(await G(p))), [171, 168, 155, 130], "iCloud"); await quiet(p); });
+
+// ---- R2：競合した手元の原本の退避に失敗 ----
+const r2a = rec({ A: [155, 114] }, { end: ID + 63000 }), r2b = rec({ A: [168, 114, 112] }, { end: ID + 63000, updatedAt: ID + 70000 });
+for (const [n, k, re] of [["1回失敗", 1], ["3回失敗", 3], ["1回失敗して再起動", 1, 1], ["失敗が続いたまま再起動", 1e6, 1], ["失敗なし", 0]]) test(`【R2】155と168が競合・退避の書き込みが${n} → どちらの原本も残る`, async (b, u) => {
+  const p = await boot(b, u, { db: [r2a], files: [r2b] }); await p.evaluate((k) => { G.failPut = k; }, k); await cloudOn(p); await sync(p, 1); yes(await someHas(p, [155, 114]), "失敗した直後に155の原本がない"); yes(await someHas(p, [168, 114, 112]), "168の原本がない");
+  if (re) { await reload(p); yes(await someHas(p, [155, 114]), "再起動のあとに155の原本がない"); await p.evaluate(() => { G.failPut = 0; }); }
+  await run(p, 3500); await sync(p, 6); const g = await G(p), f = Object.values(g.files).filter(Boolean).map((j) => J(col(JSON.parse(j)))); yes(f.includes(J([155, 114])), "iCloud に155の原本がない"); yes(f.includes(J([168, 114, 112])), "iCloud に168の原本がない"); eq((await db(p))[0].kept, undefined, "確かめたあとの控え"); await run(p, 3500); await quiet(p); });
+test("【R2】退避の書き込みが失敗しても、送り終わる前（up=false）に控えを外さない", async (b, u) => {
+  const p = await boot(b, u, { db: [r2a], files: [r2b] }); await p.evaluate(() => { G.up = false; }); await cloudOn(p); await sync(p, 4); eq((await G(p)).removed, [], "消したファイル"); yes(((await db(p))[0].kept || []).some((k) => J(col(k)) === J([155, 114])), "控えを外した"); await p.evaluate(() => { G.up = true; }); await sync(p, 4); eq((await db(p))[0].kept, undefined, "送り終わったあとの控え"); });
+test("【R2】手元の置きかえの保存に失敗 → 手元は155のまま、次に両方残る", async (b, u) => {
+  const p = await boot(b, u, { db: [r2a], files: [r2b] }); await p.evaluate(() => { fail.put = 1; }); await cloudOn(p); yes(await someHas(p, [155, 114]), "155がない"); await sync(p, 6); yes(await someHas(p, [155, 114]) && await someHas(p, [168, 114, 112]), "原本がそろっていない"); });
+test("【R2】同期がオフの端末でも、バックアップに両方の原本が入り、戻しても残る", async (b, u) => {
+  const p = await boot(b, u, { db: [r2a], files: [r2b] }); await p.evaluate(() => { G.failPut = 1e6; }); await cloudOn(p); await sync(p, 2); const [s] = await db(p), q = await boot(b, u); await restore(q, [s]); yes(await someHas(q, [155, 114]) && await someHas(q, [168, 114, 112]), "戻した端末に原本がそろっていない"); });
+test("【R2】2台で競合しても、2台とも同じ内容になり、ファイルは増え続けない", async (b, u) => {
+  const A = await boot(b, u, { db: [r2a] }), B = await boot(b, u, { db: [r2b] }); let files = {}; const share = async (p) => { await p.evaluate((f) => { G.files = f; }, files); await sync(p, 1); files = await p.evaluate(() => G.files); };
+  for (const p of [A, B]) await p.evaluate(() => document.querySelector("#cloudBtn").click()); for (let i = 0; i < 6; i++) for (const p of [A, B]) await share(p); const n = Object.keys(files).sort(); for (let i = 0; i < 6; i++) for (const p of [A, B]) { await share(p); await p.clock.runFor(1500); }
+  eq(Object.keys(files).sort(), n, "ファイル"); yes(n.length <= 3, "ファイルの数 " + n.length); eq(col((await db(A))[0]), col((await db(B))[0]), "2台の心拍"); for (const w of [[155, 114], [168, 114, 112]]) yes(Object.values(files).some((j) => J(col(JSON.parse(j))) === J(w)), "原本がない " + w); });
+
+test("【R2】前の削除の印のあとに戻した記録でも、競合した原本が iCloud に残る", async (b, u) => {
+  const p = await boot(b, u, { db: [r2a], files: [r2b] }); await p.evaluate(() => { G.failPut = 1e6; }); await cloudOn(p); await sync(p, 2); const [s] = await db(p), q = await boot(b, u); await q.evaluate(([id, t]) => { G.files[`${id}__${t}.del`] = ""; }, [ID, ID + 80000]); await cloudOn(q); await sync(q, 1); await restore(q, [s]); await sync(q, 6);
+  const f = Object.values((await G(q)).files).filter(Boolean).map((j) => J(col(JSON.parse(j)))); yes(f.includes(J([155, 114])) && f.includes(J([168, 114, 112])), "iCloud に原本がそろっていない " + f); eq((await db(q))[0].kept, undefined, "確かめたあとの控え"); await quiet(q); });
+
+// ---- R3：3つの版の到着順 ----
+for (const last of [155, null]) for (const o of ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"]) test(`【R3】3つの版が ${o} の順に届く（Cの末尾 ${last}）→ Cの末尾と新しいメモ`, async (b, u) => {
+  const V = { A: rec({ A: [171, 168] }, { ...done, end: ID + 62200 }), B: rec({ A: [171, 168, 168] }, { lost: true, end: ID + 62200, updatedAt: ID + 68000 }), C: rec({ A: [171, 168, last] }, { ...done, end: ID + 62200, updatedAt: ID + 70000, memo: "新しいメモ" }) };
+  const p = await boot(b, u); await cloudOn(p); for (const k of o) { await p.evaluate((s) => file(s), V[k]); await sync(p, 4); const g = await G(p); if (g.files) for (const n of g.removed) if (n === fname(V.C)) yes(Object.values(g.files).some((j) => J(col(JSON.parse(j))) === J([171, 168, last])), "Cの内容がないのに、Cの原本を消した"); }
+  await sync(p, 4); const [s] = await db(p), g = await G(p); eq([col(s), s.memo, !!s.lost], [[171, 168, last], "新しいメモ", false], "手元"); eq([col(newest(g)), newest(g).memo], [[171, 168, last], "新しいメモ"], "iCloud"); eq(Object.keys(g.files).length, 1, "ファイルの数"); await quiet(p); });
+test("【R3】確かめていない行を足しただけの記録は、その行を確定済みとして扱わない（保存・再起動・バックアップを通しても）", async (b, u) => {
+  const a = rec({ A: [171, 168] }, { ...done, end: ID + 62200 }), x = rec({ A: [171, 168, 168] }, { lost: true, end: ID + 62200, updatedAt: ID + 68000 }), c = rec({ A: [171, 168, null] }, { ...done, end: ID + 62200, updatedAt: ID + 60000 });
+  const p = await boot(b, u, { files: [a, x] }); await cloudOn(p); await sync(p, 3); await reload(p); const [s] = await db(p); eq(col(s), [171, 168, 168], "足した行"); const q = await boot(b, u, { files: [c] }); await restore(q, [s]); await cloudOn(q); await sync(q, 4); eq(col((await db(q))[0]), [171, 168, null], "あとから届いた確定した空欄"); });
+test("【R3】まとめる計算そのもの：順番・回数を変えても同じ結果（乱数4000組）", async () => {
+  const src = fs.readFileSync(PAGE, "utf8"), cut = (a, z) => { const i = src.indexOf(a), j = src.indexOf(z, i); if (i < 0 || j < 0) throw new Error("まとめる計算が見つからない"); return src.slice(i, j); };
+  const code = cut("const verOf =", "function touch(") + cut("const tagOf =", "function bump(") + cut("const hrRank =", "// 取り込み待ちの記録に、") + cut("const endOf =", "\n") + "\nconst isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v); return { mergeRec, sig };";
+  const { mergeRec, sig } = new Function(code)(); let x = 12345; const rnd = (n) => (x = (x * 48271) % 2147483647) % n;
+  const one = () => { const t = [0, 1, 2, 3].filter(() => rnd(4)), r = rnd(3), col = () => t.map(() => [null, 150, 160, 170][rnd(4)]); const s = { id: 1, start: 1000, end: 9000, t, hr: { a: col() }, people: { a: { name: "さくら" } }, memo: ["", "あ", "い"][rnd(3)], photos: [], updatedAt: 100 + rnd(5) }; if (rnd(2)) { s.hr.b = col(); s.people.b = { name: "ひなた" }; } if (r === 2) s.stopped = 9000; if (r === 0) s.lost = true; return s; };
+  const m = (a, b) => mergeRec(a, b).m; for (let i = 0; i < 4000; i++) { const [a, b, c] = [one(), one(), one()], k = sig(m(m(a, b), c)); for (const y of [m(m(b, a), c), m(a, m(b, c)), m(m(c, b), a), m(m(m(a, b), c), a), m(m(a, c), m(c, b))]) if (sig(y) !== k) throw new Error("順番で変わる " + J([a, b, c])); } });
+
+// ---- R4：再起動のあと、新しい実測がなくても切断を見分ける ----
+for (const ok of [0, 1]) { const w = ok ? "停止の保存に成功" : "停止の保存に失敗";
+  test(`【R4】${w}・切断の知らせは再起動のあと・新しい実測なし → A は空欄、B はそのまま`, (b, u) => n1(b, u, { told: false, ok, want: null }));
+  test(`【R4】${w}・切断の知らせが確定のあとに届く → 空欄に直す`, (b, u) => n1(b, u, { told: false, ok, late: 1, want: null }));
+  test(`【R4】${w}・アプリごと閉じ、控えに残した切断の時刻だけで見分ける`, (b, u) => n1(b, u, { told: false, ok, restart: 1, want: null }));
+  test(`【R4】対照：${w}・アプリごと閉じても、実測155があれば155`, (b, u) => n1(b, u, { told: false, ok, restart: 1, real: 1, want: 155 }));
+  test(`【R4】対照：${w}・接続が続いていれば168（アプリごと閉じても）`, (b, u) => n1(b, u, { told: false, ok, restart: 1, keep: 1, want: 168 })); }
+
+// ---- R5：控えがないのに、照合済みとして扱う ----
+test("【R5】補正待ちの行があるのに控えがない（停止の保存は成功）→ 空欄と「一部の心拍なし」", (b, u) => n1(b, u, { told: true, real: 1, ok: 1, gone: 1, want: null }));
+test("【R5】対照：控えがあり、実測がないと確かめた空欄には、印を付けない", (b, u) => n1(b, u, { told: true, ok: 1, want: null }));
+test("【R5】控えがなかった記録は、ほかの端末の確定版の155に置きかわる", async (b, u) => {
+  const s = rec({ A: [171, 168, null] }, { pullTo: ID + 2120, end: ID + 2120, updatedAt: ID + 90000 }), p = await boot(b, u, { db: [s] }); await p.evaluate(([id]) => localStorage.setItem("hrTeamMonitor.pulls.v1", JSON.stringify([{ id, start: id, to: id + 2120, whole: true, tail: id + 2100, recent: [], redo: [["ble:A", 2, 168, id + 2100]] }])), [ID]);
+  await reload(p); await run(p, 6000); eq([col((await db(p))[0]), (await db(p))[0].lost], [[171, 168, null], true], "確定のあと"); await p.evaluate((s) => file(s), good); await cloudOn(p); await sync(p, 4); const [r] = await db(p); eq([col(r), !!r.lost], [[171, 168, 155], false], "同期のあと"); });
+
+// ---- R6：メモの自動再保存の間に、消した・書き直した ----
+async function r6(b, u, act) {
+  const one = rec({ A: up(5) }, { ...done, memo: "一" }), two6 = { ...rec({ A: up(6) }, { ...done, memo: "二" }), id: ID - 9e5, start: ID - 9e5, end: ID - 9e5 + 62200, stopped: ID - 9e5 + 62200, updatedAt: ID - 9e5 + 66000 };
+  const p = await boot(b, u, { db: [one, two6], files: [one, two6] }); await cloudOn(p); await p.evaluate(() => document.querySelector('#tabs [data-v=review]').click()); await run(p, 100);
+  const go = async (i) => { await p.evaluate((i) => document.querySelectorAll(".sess")[i].click(), i); await run(p, 60); }, back = async () => { await p.evaluate(() => document.querySelector("#rvBack").click()); await run(p, 60); };
+  for (const i of [0, 1]) { await go(i); await p.evaluate(() => { fail.get = 1; }); await type(p, "未保存" + i); await blur(p); await run(p, 40); await back(); }
+  await go(1); await p.evaluate(() => { window.held = []; const A = EventTarget.prototype, d = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, "oncomplete"); Object.defineProperty(IDBTransaction.prototype, "oncomplete", { configurable: true, set(f) { d.set.call(this, this.mode === "readwrite" && window.holdNext > 0 && window.holdNext-- ? () => held.push(f) : f); } }); window.holdNext = 1; });
+  for (let i = 0; i < 60 && !(await p.evaluate(() => held.length)); i++) { await p.clock.runFor(100); await p.waitForTimeout(5); } yes(await p.evaluate(() => held.length), "1件目の保存を止められなかった");
+  await act(p); await p.evaluate(() => held.splice(0).forEach((f) => f())); await run(p, 200); await run(p, 12000); await sync(p, 4); eq(p.errs, [], "JSエラー"); return [await db(p), await G(p), two6.id, p];
+}
+test("【R6】1件目の再保存の完了を待つ間に、2件目を削除 → 戻らない・送り直さない", async (b, u) => {
+  const [l, g, id] = await r6(b, u, async (p) => { await p.evaluate(() => document.querySelector("#rvDel").click()); await run(p, 150); eq((await db(p)).length, 1, "削除の直後の件数"); }); eq([l.length, l[0].memo], [1, "未保存0"], "残った記録"); const n = Object.keys(g.files).filter((n) => n.startsWith(id + "__")); yes(n.length === 1 && n[0].endsWith(".del"), "iCloud に送り直した " + n); });
+test("【R6】1件目の再保存の完了を待つ間に、2件目を書き直して保存 → 新しい文が残る", async (b, u) => {
+  const [l, g, id, p] = await r6(b, u, async (p) => { await type(p, "書き直した文"); await blur(p); await run(p, 150); }); eq(l.map((s) => s.memo).sort(), ["書き直した文", "未保存0"].sort(), "メモ"); const f = Object.entries(g.files).filter(([n]) => n.startsWith(id + "__")).map(([, j]) => JSON.parse(j).memo); eq(f, ["書き直した文"], "iCloud のメモ"); yes(!Object.values(g.files).some((j) => j && JSON.parse(j).memo === "未保存1"), "古い下書きを送った"); eq(await mark(p), "保存しました ✓", "表示"); eq(await p.evaluate(() => localStorage["hrTeamMonitor.memoDrafts.v1"]), "{}", "下書きの残り"); });
+test("【R6】待つ間に2件目を書き直している途中（まだ保存していない）→ 古い下書きで上書きしない・成功と出さない", async (b, u) => {
+  const [l] = await r6(b, u, async (p) => { await type(p, "書きかけの文"); await p.evaluate(() => held.splice(0).forEach((f) => f())); await run(p, 200); yes(!/保存しました/.test(await mark(p)), "書きかけなのに「" + await mark(p) + "」"); yes(!(await db(p)).some((s) => s.memo === "未保存1"), "古い下書きを保存した"); await run(p, 800); }); eq(l.map((s) => s.memo).sort(), ["書きかけの文", "未保存0"].sort(), "メモ"); });
+
+// 写真を読み込んでいる間（終わりを試験から決める）に、消す・ほかの画面へ移る
+const PNG1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+async function pick(b, u) {
+  const p = await boot(b, u, { db: [{ ...full, memo: "一" }, { ...full, id: ID - 9e5, start: ID - 9e5, end: ID - 9e5 + 62200, stopped: ID - 9e5 + 62200, updatedAt: ID - 8e5, memo: "二" }], files: [{ ...full, memo: "一" }] }); await cloudOn(p); await open(p);
+  await p.evaluate(() => { const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "onload"); Object.defineProperty(HTMLImageElement.prototype, "onload", { configurable: true, set(f) { d.set.call(this, () => { window.phDone = f; }); } }); });
+  await p.setInputFiles("#phInput", { name: "a.png", mimeType: "image/png", buffer: PNG1 }); for (let i = 0; i < 40 && !(await p.evaluate(() => !!window.phDone)); i++) await run(p, 20); yes(await p.evaluate(() => !!window.phDone), "写真の読み込みが始まらない"); return p;
+}
+const phEnd = async (p) => { await p.evaluate(() => phDone()); await run(p, 150); await run(p, 6000); await sync(p, 3); };
+test("【R6】写真を読み込んでいる間に、この端末で記録を削除 → 戻らない", async (b, u) => { const p = await pick(b, u); await p.evaluate(() => document.querySelector("#rvDel").click()); await run(p, 120); await phEnd(p); const l = await db(p); eq(l.map((s) => s.memo), ["二"], "残った記録"); const n = Object.keys((await G(p)).files).filter((n) => n.startsWith(ID + "__")); yes(n.length === 1 && n[0].endsWith(".del"), "iCloud " + n); eq(p.errs, [], "JSエラー"); });
+test("【R6】写真を読み込んでいる間に、別の記録を開く → 写真は元の記録だけに入る", async (b, u) => { const p = await pick(b, u); await p.evaluate(() => document.querySelector("#rvBack").click()); await run(p, 60); await p.evaluate(() => document.querySelectorAll(".sess")[1].click()); await run(p, 60); await phEnd(p); eq(await p.evaluate(() => document.querySelectorAll("#memoPhotos .ph").length), 0, "別の記録の画面に出た写真"); eq((await db(p)).map((s) => [s.memo, (s.photos || []).length]).sort(), [["一", 1], ["二", 0]].sort(), "写真の数"); eq(p.errs, [], "JSエラー"); });
+test("【R6】写真を読み込んでいる間に、別の端末で削除 → 書き足した記録として、写真も心拍も残る", async (b, u) => { const p = await pick(b, u); await p.evaluate(([id, t]) => { G.files[`${id}__${t}.del`] = ""; }, [ID, NOW + 100]); await sync(p, 1); await phEnd(p); const s = (await db(p)).find((s) => s.id === ID); eq([s && col(s), s && s.photos.length], [up(63), 1], "残った記録"); eq(p.errs, [], "JSエラー"); });
+
+// ---- R7：時計のずれと、未保存のメモ ----
+async function r7(b, u, ahead, other) {
+  const T = NOW + 5000, s2 = rec({ A: [90, 91] }, { ...done, end: ID + 62200, memo: "元の文", updatedAt: T + ahead }), s63 = { ...full, memo: "元の文", updatedAt: ID + 66000 };
+  const p = await boot(b, u, { db: [s2], files: [s2] }); await cloudOn(p); await open(p); await p.evaluate(() => document.querySelector("#memoText").focus()); await p.evaluate((s) => file(s), s63); await sync(p, 2); eq(col((await db(p))[0]), up(63), "63行になっていない");
+  await type(p, "新しいメモ"); await p.evaluate(() => { fail.get = 1; }); await run(p, 720); yes(await p.evaluate(() => (localStorage["hrTeamMonitor.memoDrafts.v1"] || "").includes("新しいメモ")), "下書きがない"); if (other) await other(p); await reload(p); await run(p, 12000); return p;
+}
+for (const [n, a] of [["9.5秒進んでいる", 9500], ["1時間進んでいる", 3600e3], ["1ミリ秒だけ進んでいる", 6001], ["進んでいない", -60000]]) test(`【R7】心拍だけが同期で更新・ほかの端末の時計が${n} → 未保存のメモが戻る`, async (b, u) => {
+  const p = await r7(b, u, a); const [s] = await db(p); eq([col(s), s.memo], [up(63), "新しいメモ"], "内容"); await sync(p, 5); const g = await G(p); eq([col(newest(g)), newest(g).memo], [up(63), "新しいメモ"], "iCloud"); });
+test("【R7】未保存のまま閉じる前に、ほかの端末の新しいメモも入っていた → どちらの文も残る", async (b, u) => {
+  const p = await r7(b, u, 9500, (p) => p.evaluate(async () => { const [s] = await idb(); await idb([{ ...s, memo: "ほかの端末の文", updatedAt: s.updatedAt + 5000 }]); })); const [s] = await db(p); yes(s.memo.includes("新しいメモ") && s.memo.includes("ほかの端末の文"), "メモ " + s.memo); eq(col(s), up(63), "心拍"); await reload(p); await run(p, 6000); eq((await db(p))[0].memo, s.memo, "開き直すたびに増えない"); });
+test("【R7】前の版が残した下書き（直す前の文なし）で、版の時刻のほうが新しい → 下書きを捨てない", async (b, u) => {
+  const p = await boot(b, u, { db: [{ ...full, memo: "元の文", updatedAt: NOW + 9000 }] }); await p.evaluate(([id, at]) => localStorage.setItem("hrTeamMonitor.memoDrafts.v1", JSON.stringify({ [id]: { memo: "新しいメモ", at } })), [ID, NOW + 8000]); await reload(p); await run(p, 6000); const [s] = await db(p); yes(s.memo.includes("新しいメモ") && s.memo.includes("元の文"), "メモ " + s.memo); });
+test("【R7】メモを全部消した下書きは、消したまま戻る", async (b, u) => { const p = await boot(b, u, { db: [{ ...full, memo: "元の文" }] }); await open(p); await p.evaluate(() => { fail.get = 1; }); await type(p, ""); await blur(p); await run(p, 60); await reload(p); await run(p, 6000); eq((await db(p))[0].memo || "", "", "メモ"); });
+
+test("【R7】前の版のアプリが直したメモ（新しい印を知らない）も、新しいほうとして入る・心拍は減らない", async (b, u) => {
+  const p = await boot(b, u, { db: [{ ...full, memo: "元の文" }], files: [{ ...full, memo: "元の文" }] }); await cloudOn(p); await open(p); await type(p, "新しい版の文"); await blur(p); await run(p, 60); await sync(p, 3); const o = newest(await G(p)); yes(Number.isSafeInteger(o.noteAt), "印がない");
+  for (const [n, f] of [["印を消して書く", (o) => { const { noteAt, noteTag, mix, ...x } = o; return x; }], ["印をそのまま残して書く", (o) => o]]) { const x = f(newest(await G(p))); await p.evaluate((s) => file(s), { ...x, memo: n, updatedAt: x.updatedAt + 60000 }); await sync(p, 4); const [s] = await db(p); eq([s.memo, col(s)], [n, up(63)], n); }
+});
+
+// ---- R8：復元した記録の送信が終わる前に、遅れて削除の印が届く ----
+const delFile = (p, t) => p.evaluate(([id, t]) => { G.files[`${id}__${t}.del`] = ""; }, [ID, t]);
+for (const re of [0, 1]) test(`【R8】復元した記録の送信に失敗${re ? "したまま再起動" : ""} → 遅れて進んだ時計の削除の印が届く → 63行が残り、送られる`, async (b, u) => {
+  const p = await boot(b, u); await restore(p, [full]); await p.evaluate(() => { G.failPut = 1e6; }); await cloudOn(p); await sync(p, 2); eq((await G(p)).puts.length, 0, "保存できた数"); if (re) await reload(p);
+  await delFile(p, NOW + 12000); await sync(p, 3); let l = await db(p); eq(l.length ? col(l[0]) : 0, up(63), "削除の印のあと"); await p.evaluate(() => { G.failPut = 0; }); await run(p, 3500); await sync(p, 5); l = await db(p); eq(l.length ? col(l[0]) : 0, up(63), "手元"); const g = await G(p); eq(col(newest(g)), up(63), "iCloud"); eq(Object.keys(g.files).length, 1, "ファイルの数");
+  await delFile(p, l[0].updatedAt + 5000); await sync(p, 2); eq((await db(p)).length, 0, "送り終わったあとの、ほかの端末の削除"); await reload(p); await sync(p, 2); eq((await db(p)).length, 0, "消したまま"); });
+test("【R8】送ったが、まだ送り終わっていない（up=false）間に削除の印 → 残る", async (b, u) => {
+  const p = await boot(b, u); await restore(p, [full]); await p.evaluate(() => { G.up = false; }); await cloudOn(p); await sync(p, 3); await p.evaluate(() => { G.files = {}; }); await delFile(p, NOW + 60000); await sync(p, 2); eq((await db(p)).length, 1, "件数"); });
+test("【R8】復元した記録を、送り終わる前にこの端末で消す → 戻らない", async (b, u) => {
+  const p = await boot(b, u); await restore(p, [full]); await p.evaluate(() => { document.querySelector("#restoreDlg").close(); G.failPut = 1e6; }); await cloudOn(p); await sync(p, 1); await open(p); await p.evaluate(() => document.querySelector("#rvDel").click()); await run(p, 150); await p.evaluate(() => { G.failPut = 0; }); await run(p, 3500); await sync(p, 4); eq((await db(p)).length, 0, "件数"); const n = Object.keys((await G(p)).files); yes(n.length === 1 && n[0].endsWith(".del"), "iCloud " + n); });
+test("【R8】復元の保存の途中で閉じられても、印だけが先に付いて、前の削除で消えない", async (b, u) => {
+  const p = await boot(b, u); await p.evaluate(([id, s]) => { localStorage.setItem("hrTeamMonitor.cloudRestored.v1", JSON.stringify([id])); return idb([s]); }, [ID, full]); await reload(p); await delFile(p, NOW + 60000); await cloudOn(p); await sync(p, 4); eq((await db(p)).length, 1, "件数"); });
+
+// ---- 3台・時計のずれ・読み書きと通信の失敗・返事の順番の入れかえ・再起動をまぜる（乱数。毎回同じ） ----
+for (const seed of [11, 12, 13, 14, 15, 16]) test(`【乱数3】3台・時計のずれ・通信と保存の失敗・再起動（${seed}）→ 3台とも正しい心拍と同じメモになり、ファイルも1つになる`, async (b, u) => {
+  let x = seed * 7919; const rnd = (n) => (x = (x * 48271) % 2147483647) % n;
+  const truth = up(40).map((v, i) => (i === 20 ? null : v)), old = truth.map((v, i) => (i % 7 === 6 ? truth[i - 1] ?? 100 : v));   // 20秒は、確定した空欄
+  const a0 = rec({ A: truth }, { ...done, end: ID + 62200, memo: "" }), v = [a0, rec({ A: old.slice(0, 30) }, { lost: true, end: ID + 62200, updatedAt: ID + 70000 }), rec({ A: old.map((v, i) => (i === 20 ? 109 : v)) }, { lost: true, end: ID + 62200, updatedAt: ID + 71000, memo: "はじめ" })], ps = [], log = []; let files = {};
+  for (let i = 0; i < 3; i++) { const p = await boot(b, u, { db: [v[i]] }); if (i) await p.clock.runFor([0, 7000, 90000][i]); ps.push(p); }
+  const share = async (p, n = 1) => { await p.evaluate((f) => { G.files = f; }, files); await sync(p, n); files = await p.evaluate(() => G.files); };
+  for (const p of ps) { await p.evaluate(() => { G.strict = true; document.querySelector("#cloudBtn").click(); }); await run(p, 60); }
+  let memo = 0;
+  for (let i = 0; i < 16; i++) {
+    const w = rnd(3), p = ps[w], act = rnd(7); log.push("ABC"[w] + act); await p.clock.runFor(1000 + rnd(3000));
+    if (act === 0) { await p.evaluate(([k, n]) => { fail[k] = n; }, [["get", "put", "getAll"][rnd(3)], 1 + rnd(2)]); await share(p); await p.evaluate(() => { fail = {}; }); }
+    if (act === 1) { await open(p); if (rnd(2)) await p.evaluate(() => { fail.get = 1; }); await type(p, "メモ" + ++memo); if (rnd(2)) await share(p); await blur(p); await run(p, 60); await p.evaluate(() => { fail = {}; }); await share(p); }
+    if (act === 2) { await p.evaluate((f) => { G.files = f; }, files); await reload(p); await p.evaluate(() => { G.strict = true; }); files = await p.evaluate(() => G.files); }
+    if (act === 3) { await p.evaluate((n) => { G.failPut = n; }, 1 + rnd(2)); await share(p, 2); await p.evaluate(() => { G.failPut = 0; }); }
+    if (act === 4) { await p.evaluate((n) => { G.badGet = Object.keys(G.files).filter((_, i) => i % 2 === n); }, rnd(2)); await share(p, 2); await p.evaluate(() => { G.badGet = []; }); }
+    if (act === 5) { await p.evaluate((f) => { G.files = f; G.holdGet = true; G.gets = []; list(); }, files); await run(p, 40); await p.evaluate(() => { G.holdGet = false; for (const n of [...new Set(G.gets)].reverse()) window.__nativeHR(G.files[n] ? { type: "cloudItem", name: n, json: G.files[n] } : { type: "cloudItemFailed", name: n }); }); await run(p, 80); files = await p.evaluate(() => G.files); }   // 返事が遅れ、逆の順番で届く
+    if (act === 6) await share(p, 2);
+    eq(col((await db(ps[0]))[0]), truth, `A の心拍（${log.join(" ")}）`);
+  }
+  for (const p of ps) await run(p, 12000);
+  for (let i = 0; i < 6; i++) for (const p of ps) await share(p);
+  const l = []; for (const p of ps) l.push((await db(p))[0]); for (const s of l) { eq(col(s), truth, "心拍 " + log.join(" ")); eq(s.memo, l[0].memo, "メモ " + log.join(" ")); eq(!!s.lost, false, "一部なしの印"); } eq(Object.keys(files).length, 1, "ファイルの数 " + log.join(" ")); for (const p of ps) eq(p.errs, [], "JSエラー");
+});
 
 (async () => {
   const html = fs.readFileSync(PAGE, "utf8"), key = 'const NATIVE = location.protocol === "hrapp:" &&'; if (!html.includes(key)) throw new Error("アプリ判定の行が見つからない");

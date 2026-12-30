@@ -1,9 +1,9 @@
-# 心拍記録・iCloud 同期・バックアップの試験（ブラウザだけで動く。配布はしない）
+# 心拍記録・iCloud 同期・バックアップの試験（配布はしない）。test：画面、swift：iPhone 側とウォッチの、画面・通信に頼らない部分
 name: Record tests
 on:
   push:
     branches: ["claude/**"]
-    paths: ["index.html", "tests/**", ".github/workflows/record-test.yml"]
+    paths: ["index.html", "tests/**", "ios/**", ".github/workflows/record-test.yml"]
 permissions:
   contents: read
 concurrency: { group: "record-test-${{ github.ref }}", cancel-in-progress: true }
@@ -16,3 +16,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm install playwright@1.63.0 && npx playwright install --with-deps chromium
       - run: node tests/run.js
+  swift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: swift:5.10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          swiftc -o /tmp/store ios/Sources/RecordFiles.swift ios/StoreTests/main.swift && /tmp/store
+          swiftc -o /tmp/logic ios/Sources/WatchBoard.swift ios/Watch/WatchLogic.swift ios/LogicTests/main.swift && /tmp/logic
