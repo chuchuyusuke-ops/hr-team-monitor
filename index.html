@@ -878,7 +878,7 @@ window.__nativeHR = (ev) => {
       if (ev.state === "ready" && Array.isArray(ev.items)) cloudMerge(ev.items);
       renderCloud(); break;
     case "cloudItem": { const at = cloud.on ? replyOf(ev) : null; if (at) cloudReceive(ev.name, ev.json, at); break; }
-    case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ
+    case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { at.end(); cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ
     case "cloudWriteFailed":   // 書けなかった（exists：同じ名前で中身の違うファイルがもうある）。元のデータは端末にあるので、確かめてからやり直す
       cloud.seen.delete(ev.name); cloud.sent.delete(ev.name);
       { const id = Number(String(ev.name).split("__")[0]); if (ev.exists && cloud.ok.has(id)) setOk(id, null); }
@@ -2654,14 +2654,14 @@ function cloudWant(name) {
 }
 const waitFor = (ms) => { if (!waitT) waitT = setTimeout(() => { waitT = 0; if (cloud.waiting.size) cloudStart(); }, ms); };
 const reading = () => { let n = 0; for (const k of cloud.waiting.keys()) if (asking(k)) n++; return n; };
-// 返事が、どの要求のものかを確かめる。{ mod：その中身の変更の印, now：いまの一覧と同じ中身か }。頼んだ覚えのない番号（画面を読み直す前の要求など）なら null。
+// 返事が、どの要求のものかを確かめる。{ mod：その中身の変更の印, now：いまの一覧と同じ中身か, end：待つのを終える（手元に合わせ終わるまでは、同じものを頼まない） }。頼んだ覚えのない番号（画面を読み直す前の要求など）なら null。
 // いまの一覧と同じ中身への返事でなければ、確かめ終わったことにはせず、新しいほうの返事をあと3秒だけ待って頼み直す
 function replyOf(ev) {
   const w = cloud.waiting.get(ev.name), known = ev.req === undefined || !!w?.reqs.has(ev.req);
   const mod = !w ? cloud.mods.get(ev.name) : ev.req === undefined ? w.mod : w.reqs.get(ev.req), now = known && mod === cloud.mods.get(ev.name);
-  if (now) cloud.waiting.delete(ev.name);
-  else if (w) { w.reqs.delete(ev.req); w.at = Math.min(w.at, Date.now() - REPLY + 3000); clearTimeout(waitT); waitT = 0; waitFor(3500); }
-  return known ? { mod, now } : null;
+  if (w) w.reqs.delete(ev.req);
+  if (w && !now) { w.at = Math.min(w.at, Date.now() - REPLY + 3000); clearTimeout(waitT); waitT = 0; waitFor(3500); }
+  return known ? { mod, now, end: () => { if (now && cloud.waiting.get(ev.name) === w) cloud.waiting.delete(ev.name); } } : null;
 }
 // 読めない・書けないものがある：間をあけて、もう一度一覧から確かめる（30秒、1分、2分…、最大10分おき）
 let againT = 0, againWait = 30000;
@@ -2792,6 +2792,16 @@ async function revive(id) {
   }).catch(() => {});   // 保存できなければ、次の確認でもう一度
   await settle(id, true);
 }
+// 同じ中身を送っては、ほかの端末に書き直される、というくり返しの歯止め（ちがう版のアプリは、知らない項目を落として送り直すことがある）：
+// 手元には全部あるので、5回目からは間をあけて送る（1分、2分、4分…最大1日）。中身が変われば、すぐに送る
+const resent = new Map();   // 番号 → { sig：送った中身の印, n：続けて送り直した回数, at：最後に送った時刻 }
+function tooOften(id, mine) {
+  const r = resent.get(id), now = Date.now();
+  if (!r || r.sig !== mine) { resent.set(id, { sig: mine, n: 1, at: now }); return false; }
+  if (r.n >= 4 && Math.abs(now - r.at) < Math.min(864e5, 60000 * 2 ** (r.n - 4))) return true;
+  r.n++; r.at = now;
+  return false;
+}
 // 1件の記録について、手元と iCloud をそろえる。何度くり返しても同じ結果になる。
 // 1. iCloud の版を全部読んで手元に合わせるまで、統合版は送らず、何も消さない（読めない版に、最新の心拍だけが入っているかもしれない）
 // 2. 手元の版が iCloud になければ、使われていない名前で送る。食い違いで使わなかった元データも、別のファイルとして送る
@@ -2892,16 +2902,16 @@ async function sendKept(s, me, live, mine, hold) {
   return { s: n, ok, room };
 }
 // iCloud から届いた1件を、記録として確かめてから保存する（バックアップから戻すときと同じ確認）
-// at.now でない：頼んだあとに、同じ名前の中身が変わっていた。届いた中身は合わせるが、いまのファイルを確かめたことにはしない（もう一度読む）。その中身はもう iCloud にないかもしれないので、使わなかった元データは手元に残す
+// now でない：頼んだあとに、同じ名前の中身が変わっていた。届いた中身は合わせるが、いまのファイルを確かめたことにはしない（もう一度読む）。その中身はもう iCloud にないかもしれないので、使わなかった元データは手元に残す
 async function cloudReceive(name, json, at) {
   const m = /^(\d{1,16})__(\d{1,16})\.json$/.exec(name);
-  if (!m || typeof json !== "string") return;
   let s;
-  try { s = sanitizeSession(JSON.parse(json), []); } catch { if (at.now) cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）
-  if (s.id !== Number(m[1])) { if (at.now) cloud.bad.add(name); return; }
+  try { s = sanitizeSession(JSON.parse(json), []); } catch {}
+  if (!m || !s || s.id !== Number(m[1])) { at.end(); if (at.now) cloud.bad.add(name); return; }   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）
   s.updatedAt = Number(m[2]); delete s.kept;
-  const id = s.id, see = (x) => { if (at.now) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
+  const id = s.id, now = () => at.mod === cloud.mods.get(name), see = (x) => { if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
   await serial(id, async () => {
+    at.end();
     if (!cloud.on || (recording && recording.id === id) || unread.has(id)) return;
     let cur;
     try { cur = pulls.get(id)?.r || await db.get(id); } catch { return; }   // 今は読めない：次の確認で入れる
@@ -2936,7 +2946,7 @@ async function cloudReceive(name, json, at) {
       // 手元の値を使わない・どちらが正しいか決められない：手元の元データを、同じ保存の中に残す
       let kept = res.lossA ? addKept(cur.kept || [], cur) : cur.kept || [];
       // 戻した記録を守っている間は、iCloud の版のほうを使わなかったときも、その元データを手元に残す：前の削除の印が届くと、iCloud のファイルは片づけられる
-      if (res.lossB && (isBack(cur) || !at.now)) kept = addKept(kept, s);
+      if (res.lossB && (isBack(cur) || !now())) kept = addKept(kept, s);
       if (kept.length) n.kept = kept;
       if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur)) await db.put(n);
       if (!later) see({ sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
