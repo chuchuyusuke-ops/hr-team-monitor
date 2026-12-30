@@ -2234,6 +2234,8 @@ const textTag = (t) => hashOf(t || "");
 const memoAtOk = (s) => Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(s.memo);
 const memoOf = (s) => (memoAtOk(s) ? s.memoAt : noteOf(s));
 const memoSure = (s) => memoAtOk(s) && !s.memoEst;
+// 文の時刻が残っていない記録：noteAt を進める前に、それまでの時刻 at を「推測」として決めておく。写真を足した時刻が、文を直した時刻に移らないように
+const holdMemo = (s, at) => { if (!memoAtOk(s)) { s.memoAt = at; s.memoTag = textTag(s.memo); s.memoEst = true; } return s; };
 function setNote(s, t) { s.noteAt = t; s.noteTag = tagOf(s); return s; }
 function bump(s, v) { setNote(s, noteOf(s)); s.updatedAt = v; }
 // 次の版の時刻。iCloud にある同じ記録のどのファイル（まだ読めていないものも）よりも新しくし、同じ名前を使わない。
@@ -2253,7 +2255,9 @@ const putNote = (n, x) => { for (const k of NOTE) if (x[k] === undefined) delete
 function writeMemo(s, text, t, before) {
   const tag = textTag(text), old = s.memoTag ?? textTag(before);
   s.memo = text;
-  if (tag === old && Number.isSafeInteger(s.memoAt) && !s.memoOnly) return;   // メモだけの記録は、日付だけを直すこともある
+  // 直す前と同じ文に戻しただけ：文の時刻は進めない（メモだけの記録は、日付だけを直すこともある）。
+  // 印（memoTag）だけで比べない：文だけが変わり、印が古い文のまま残っている記録で、文を消した・前の文に戻したのを「変わっていない」と取り違えると、元の文が戻ってしまう
+  if (tag === old && tag === textTag(before) && !s.memoOnly) return;
   const up = upOf(s);
   for (const x of [old, ...(typeof before === "string" ? [textTag(before)] : [])]) if (x !== tag) up.set(x, Math.max(t, up.get(x) || 0));
   s.memoUp = upList(up); s.memoAt = t; s.memoTag = tag; delete s.memoEst;
@@ -2263,7 +2267,8 @@ function photoEdit(s, change) {
   // 写真を直しても、文の時刻は進めない（まだ保存していない文があれば、書きかえる前の文の時刻を持っておく）
   const m = edits.get(s.id), text = m?.memo ? m.base : s.memo || "";
   if (!(Number.isSafeInteger(s.memoAt) && s.memoTag === textTag(text))) { s.memoAt = noteOf({ ...s, memo: text }); s.memoTag = textTag(text); s.memoEst = true; }
-  const log = photoLog(s), was = phIds(s.photos), t = Math.max(Date.now(), ...Object.values(log).map((x) => Math.abs(x) + 1));
+  // 時刻は、いまの版より後にする：前の版のアプリを通ってきた写真は、足した時刻が分からない。時計が遅れた端末で消すと、足したほうが新しいことになり、消した写真が戻ってしまう
+  const log = photoLog(s), was = phIds(s.photos), t = Math.max(Date.now(), verOf(s) + 1, ...Object.values(log).map((x) => Math.abs(x) + 1));
   change(s.photos);
   const now = phIds(s.photos);
   for (const k of now) if (!was.includes(k)) log[k] = t;
@@ -2277,7 +2282,7 @@ function applyEdit(n, s, m) {
   const note = mergeNote(n, x);
   putNote(n, note);
   if (n.memoOnly && s.memoOnly && m?.memo) { n.start = s.start; n.end = s.end; }
-  return setNote(n, m && (m.memo || m.photos) ? t : note.noteAt);
+  return m && (m.memo || m.photos) ? setNote(holdMemo(n, note.noteAt), t) : setNote(n, note.noteAt);
 }
 // 保存できた内容 out を、画面が持っている記録 v にも入れる。まだ保存していない入力（typing）は残す
 function syncView(v, out, typing) {
@@ -2944,7 +2949,7 @@ async function cloudReceive(name, json, at) {
         res = mergeRec(p, withNote({ ...s }, p));
       }
       const g = sig(res.m), same = g === sig(p), got = g === sig(s);
-      const n = same ? setNote({ ...cur }, Math.max(noteOf(cur), noteOf(res.m))) : carry({ ...res.m }, cur);
+      const was = noteOf(cur), n = !same ? carry({ ...res.m }, cur) : noteOf(res.m) > was ? setNote(holdMemo({ ...cur }, was), noteOf(res.m)) : setNote({ ...cur }, was);
       const v = got && s.updatedAt >= verOf(cur) ? s.updatedAt : same ? verOf(cur) : nextVer(n);
       n.updatedAt = v;
       // 手元の値を使わない・どちらが正しいか決められない：手元の元データを、同じ保存の中に残す
