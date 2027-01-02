@@ -2293,7 +2293,7 @@ function nextVer(s, human) {
   return !human && g > top && g <= v ? top + 1 : v;
 }
 // ---- 人がメモ・写真を直したとき ----
-const NOTE = ["memo", "memoAt", "memoTag", "memoEst", "memoUp", "memoOld", "photos", "phLog"];
+const NOTE = ["memo", "memoAt", "memoTag", "memoEst", "memoUp", "memoGone", "memoOld", "photos", "phLog"];
 const putNote = (n, x) => { for (const k of NOTE) if (x[k] === undefined) delete n[k]; else n[k] = x[k]; return n; };
 // 文を書きかえる。memoUp：どの文をもとに書いたか（[前の文の印, 書きかえた時刻]。新しい順に100個まで）。ほかの端末に残っている「書きかえる前の文」を、別に書かれた文と取り違えないため
 function writeMemo(s, text, t, before) {
@@ -2307,6 +2307,7 @@ function writeMemo(s, text, t, before) {
   s.memoUp = upList(up); s.memoAt = t; s.memoTag = tag; delete s.memoEst;
 }
 // 写真を足す・消す：1枚ごとに時刻を付ける（足した時刻は＋、消した時刻は−）。写真がないだけの版を「消した」と取り違えない
+  const g = goneOf(s.memoGone, null, up); if (g) s.memoGone = g;
 function photoEdit(s, change) {
   // 写真を直しても、文の時刻は進めない（まだ保存していない文があれば、書きかえる前の文の時刻を持っておく）
   const m = edits.get(s.id), text = m?.memo ? m.base : s.memo || "";
@@ -2540,7 +2541,7 @@ const upOf = (s) => new Map((Array.isArray(s.memoUp) ? s.memoUp : []).map((x) =>
 const upList = (m) => [...m].sort((p, q) => q[1] - p[1] || p[0] - q[0]).slice(0, UP_MAX);
 const oldOf = (s) => (Array.isArray(s.memoOld) ? s.memoOld : []);
 // 書きかえる前の文の記録（memoUp）も中身のうち：文と時刻が同じでも、これがない版だけが残ると、あとから届いた「書きかえる前の文」を見分けられない
-const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), memoSure(s) ? 1 : 0, upList(upOf(s)), oldOf(s), logKey(s)]);
+const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), memoSure(s) ? 1 : 0, upList(upOf(s)), oldOf(s), logKey(s), ...(s.memoGone ? [s.memoGone] : [])]);
 // 中身の印：同じ中身なら、どの端末で作っても同じ数になる（版の時刻は入れない）。
 // メモ・写真を直した時刻は中身のうち：同じ文でも、あとで直したほうの時刻をなくすと、その間に書かれた古い文が戻ってしまう
 const heartKey = (s) => hashOf(JSON.stringify([hrRank(s), s.t, Object.keys(s.hr || {}).sort().map((k) => [k, s.hr[k], s.mix?.[k] || null]), cutKey(s)]));   // 心拍だけの印
@@ -2564,7 +2565,8 @@ function mergeNote(a, b) {
     if (!p || (p.est !== est ? p.est : at > p.at)) all.set(text, { text, at, est, tag: textTag(text) });
   }
   const live = [...all.values()].filter((p) => !(up.has(p.tag) && (p.est || p.at <= up.get(p.tag)))), list = live.length ? live : [...all.values()];
-  const best = list.reduce((p, q) => ((q.at - p.at || q.text.length - p.text.length || (q.text > p.text ? 1 : -1)) > 0 ? q : p)), memo = best.text;
+  const g = goneOf(a.memoGone, b.memoGone, up), bits = g && list.some((p) => p.est) ? goneRead(g) : null, first = bits ? list.filter((p) => !(p.est && goneHas(bits, p.tag))) : list;
+  const best = (first.length ? first : list).reduce((p, q) => ((q.at - p.at || q.text.length - p.text.length || (q.text > p.text ? 1 : -1)) > 0 ? q : p)), memo = best.text;
   let w = x === y ? Math.sign(ta - tb) : x === memo ? 1 : y === memo ? -1 : Math.sign(ta - tb);
   if (!w && a.memoOnly) w = Math.sign(a.start - b.start);
   const m = { memo, noteAt: Math.max(noteOf(a), noteOf(b)), win: w < 0 ? b : a };
@@ -2584,6 +2586,19 @@ function mergeNote(a, b) {
   else { m.lite = true; m.phs = ids; m.phLog = log; }
   return m;
 }
+// memoGone：書きかえた・消した文が100個（UP_MAX）をこえたとき、全部の文の印を、決まった大きさ（2KB）の点の集まりに重ねて覚えておく（1つの文につき6つの点）。何回直しても、大きさは変わらない。
+// 点が全部そろっていれば「前に書きかえた・消した文」とみなす。まれに（1000個で0.1%未満、3000個で1割ほど）初めて見る文もそう見えるので、これだけで文を捨てることはしない：
+// 直した時刻が確かでない文（前の版のアプリから来た文）を本文に選ばないことにだけ使い、文は控え（memoOld）に残す
+const GONE_BYTES = 2048, goneBits = (tag) => { const n = GONE_BYTES * 8, a = tag % n, b = Math.floor(tag / n) % n | 1; return [0, 1, 2, 3, 4, 5].map((i) => (a + i * b) % n); };
+const goneRead = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
+const goneHas = (bytes, tag) => goneBits(tag).every((i) => bytes[i >> 3] & (1 << (i & 7)));
+function goneOf(x, y, up) {   // x・y：重ねる印（なければ undefined）。up：いま分かっている、書きかえた文の印。まだいらなければ undefined
+  if (!x && !y && up.size <= UP_MAX) return;
+  const out = new Uint8Array(GONE_BYTES);
+  for (const g of [x, y]) if (g) goneRead(g).forEach((v, i) => { out[i] |= v; });
+  for (const tag of up.keys()) for (const i of goneBits(tag)) out[i >> 3] |= 1 << (i & 7);
+  return btoa(String.fromCharCode(...out));
+}
 const CELL = 1e9;   // 1マスの確かさ：確かさ × CELL ＋ 値の数。マス自体がなければ -1
 function sureOf(s, k, base) {
   const m = s.mix?.[k];
@@ -2600,6 +2615,7 @@ const cutOf = (s) => (isObj(s.cut) ? s.cut : {});
 const isCut = (s, k, off, v) => (cutOf(s)[k] || []).some((x) => x[0] === off && x[1] === v);
 const byPair = (p, q) => p[0] - q[0] || p[1] - q[1], CUT_MAX = 2000;   // 選手1人ぶんの上限。並べてから切るので、どの順番で足しても同じ
 // 印には2とおりある。
+// ・書きかえた文が多すぎて memoUp に残っていないもの（memoGone にある）は、直した時刻が確かでなければ、本文にはせず、控えに残す
 // ・照合ずみ：iPhone 側の控えの行と照合した記録（一部の心拍なしでない）で付けた。その秒に、同じ値の実測はない
 // ・照合できていない：「一部の心拍なし」の記録で付けた。その秒に、あとから同じ値を実際に測っていたかもしれない（つなぎ直したあとの、たまたま同じ心拍数）。
 //   この印だけでは、ほかの版の値を「誤り」と決めない：空欄にはするが、その値のある版は、元のデータとして残す（mergeRec の loose）
@@ -2616,6 +2632,7 @@ const cutKey = (s) => Object.keys(cutOf(s)).sort().map((k) => [k, [...s.cut[k]].
 function setCells(s, list) {
   const was = baseOf(s), sure = {}, mix = {};
   for (const k in s.hr) sure[k] = sureOf(s, k, was);
+  if (g) m.memoGone = g;
   for (const [k, i, v, q] of list) if (sure[k] && i >= 0) { s.hr[k][i] = v; sure[k][i] = q; }
   const now = baseOf(s);
   for (const k in sure) { const q = sure[k].map((x) => (x === was ? now : x)); if (q.some((x) => x !== now)) mix[k] = mixOf(q); }
@@ -3505,6 +3522,7 @@ function sanitizeSession(x, notes) {
     keys.forEach((k, j) => {
       out.hr[k] = order.map((i) => cols[j][i]);
       const p = isObj(people[k]) ? people[k] : {};
+  if (typeof x.memoGone === "string" && x.memoGone.length === Math.ceil(GONE_BYTES / 3) * 4 && /^[A-Za-z0-9+/]+=*$/.test(x.memoGone)) { try { if (goneRead(x.memoGone).length === GONE_BYTES) out.memoGone = x.memoGone; } catch {} }   // 100個をこえた分の印
       const name = typeof p.name === "string" ? p.name : "";
       if (name.length > BK_LIMIT.name) bkFail("選手の名前が長すぎます");
       const maxHr = Number(p.maxHr);
