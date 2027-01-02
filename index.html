@@ -2834,11 +2834,11 @@ const REPLY = 120000;
 const since = (w) => Math.max(performance.now() - w.mono, Date.now() - w.at);
 const clock = () => ({ at: Date.now(), mono: performance.now() });
 const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && since(w) < w.life; };
-function cloudWant(name) {
+function cloudWant(name, last) {   // last：全部を確かめ終わって、片づける直前の読み直し。回数の歯止めで待たせない（待つ間に、また「前に読んだもの」になってしまう）。くり返すには、全部をもう一度確かめ終わる必要がある
   if (asking(name) || (isBad(name) && since(cloud.bad.get(name)) < badWait(name))) return;
   // 読むたびに変更の印が変わるなど、いつまでも確かめ終わらないとき：11回目からは間をあける（最大10分）。1時間読んでいなければ、数え直す。読めなかった分・まだ入れられなかった分は数えない（uncount）
   if (Math.abs(Date.now() - (resent.get("get|" + name)?.at || 0)) > 3600000) uncount(name);
-  if (tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }
+  if (!last && tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }
   const mod = cloud.mods.get(name), reqs = [...(cloud.waiting.get(name)?.reqs || [])].slice(-20);
   cloud.waiting.set(name, { mod, ...clock(), life: REPLY, reqs: new Map([...reqs, [++reqNo, mod]]) }); native({ cmd: "cloudGet", name, req: reqNo });
   nextWatch();
@@ -3104,7 +3104,7 @@ function settle(id, ask) {
       if (f) f.list = f.list.filter((x) => ![...rm].some((y) => y.name === x.name));
       for (const x of rm) { cloud.seen.delete(x.name); native({ cmd: "cloudRemove", name: x.name }); }
       for (const x of live) { const g = cloud.seen.get(x.name); if (g) g.s = null; }   // 確かめ終わった心拍は、持ち続けない
-      for (const x of old) cloudWant(x.name);
+      for (const x of old) cloudWant(x.name, true);
       const rest = live.filter((x) => !rm.has(x));
       if (!old.length) setOk(id, rest, Math.min(...rest.map((x) => cloud.seen.get(x.name)?.at || Date.now())));
     }
