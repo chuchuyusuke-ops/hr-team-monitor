@@ -1066,7 +1066,7 @@ let nativeHidden = false, resumedAt = Infinity;   // resumedAt：最後に画面
 let lastResume = 0, resumeFrom = "";         // 最後に「戻った」と扱った時刻と、知らせの種類（page：画面、app：iPhone 側、gap：毎秒の処理の間があいた）
 let syncSeq = 0, lastAsk = 0, askWait = 0;   // 何回目に聞いたか・最後に聞いた時刻・次に聞き直すまでの時間
 let gap = null;                              // 裏の記録を待っている { seq：聞いた番号, since：どの記録か }
-// 停止して、まだ確定していない記録（番号 → { r, to：停止した時刻, seq, old, whole：停止までの分が手元にある, tail：最後の毎秒の処理の時刻, recent：直前の行に使った心拍, redo：空欄に戻した行, got：選手ごとの、最後に知らせを受けた心拍の時刻, extra：待っている間に届いたほかの端末の版 }）。届いた返事は、同じ記録のものだけで完了にする。
+// 停止して、まだ確定していない記録（番号 → { r, to：停止した時刻, seq, old, whole：停止までの分が手元にある, tail：最後の毎秒の処理の時刻, recent：直前の行に使った心拍, redo：空欄に戻した行, got：選手ごとの、最後に知らせを受けた心拍の時刻, extra：待っている間に届いたほかの端末の版, gone：消している, bin：消す前の控えから戻した（確定して保存できたら、その控えを片づける） }）。届いた返事は、同じ記録のものだけで完了にする。
 // 待っている間は r.pullTo（停止した時刻）と r.pull（待機情報）を付けて、心拍と同じ1回の保存で書くので、アプリを閉じても次に開いたとき続きから取り込める。
 // iPhone 側の控えは、保存か削除が成功するまで消さない
 const pulls = new Map();
@@ -1119,7 +1119,8 @@ const tickGap = (now) => NATIVE && !nativeHidden && lastTick > 0 && now - lastTi
 function backfill(ev) {
   let samples = ev.samples || [];
   const mine = (r) => ev.since === undefined || ev.since === r.start;
-  const e = [...pulls.values()].find((x) => mine(x.r));
+  const e = [...pulls.values()].find((x) => mine(x.r)), held = e && e.bin && ev.known === false && trash.get(e.r.id)?.ev;
+  if (held) { ev = { ...held, since: ev.since, seq: ev.seq }; samples = ev.samples || []; }   // 控えから戻した記録で、iPhone 側の分はもう片づけてある：控えに入れておいた返事を使う
   if (gap && (ev.since === undefined || ev.since === gap.since) && (ev.seq === undefined || ev.seq >= gap.seq)) gap = null;
   if (!(e && e.old)) for (const [t, id, bpm, link] of samples) {   // 前にアプリを開いたときの心拍は、現在の値には使わない
     const a = athletes.get("ble:" + id);
@@ -1128,6 +1129,7 @@ function backfill(ev) {
   for (const a of athletes.values()) { if (a.newest) { useNewest(a); updateTile(a); } fillHeld(a); }
   const r = recording && mine(recording) ? recording : e && e.r;
   if (!r) return;
+  if (r !== recording && e.gone) { keepReply(e, ev); return; }   // 消している途中
   // 停止までの分が手元にある記録は、最後の毎秒の処理より後（停止する直前）の心拍と、空欄に戻した行（e.redo）の実測だけを足す
   const last = r !== recording && (ev.seq === undefined || (e.seq && ev.seq >= e.seq));   // 停止したあとに聞いた返事：これで確定する
   if (r !== recording) {
@@ -1213,6 +1215,7 @@ async function finishPull(e, lost) {
     become(r, n);
     if (n.guess && !short) guesses.set(r.id, n.guess);
     dropPull(r);
+    if (e.bin && trash.has(r.id)) dropTrash(r.id, false);   // 控えから戻した記録：確定して保存できた
     return short ? "short" : r.lost ? "lost" : "saved";
   });
   e.busy = false;
@@ -1241,8 +1244,10 @@ function removeSession(id, known, tellCloud) {
     if (e) { e.gone = true; notePulls(); }
     try { await db.del(id); }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
-    if (e) { e.r.gone = true; dropPull(e.r); }
-    if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
+    const keep = trash.has(id) && waits(trash.get(id).s);   // 取り込み待ちの控えを残した：iPhone 側の控えも、その控えを片づけるまで残す
+    const e1 = pulls.get(id);   // 起動してすぐは、消している間に、取り込み待ちの記録として読みこまれることがある（scanPulls）
+    if (e1) { e1.gone = e1.r.gone = true; dropPull(e1.r, keep); } else pulled.add(id);
+    if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (!keep && Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null); if (tellCloud) removed.add(id);
     let top = cur ? Math.max(verOf(cur), (cur.re || 0) + 1) : 0;   // 消すのは、この端末が中身を知っている版まで（まだ読んでいない新しい版は、ほかの端末が直したもの）
     for (const f of cloud.files.get(id)?.list || []) if (!f.del && cloud.seen.has(f.name)) top = Math.max(top, f.t);
@@ -1257,12 +1262,12 @@ function removeSession(id, known, tellCloud) {
   });
 }
 // もう待たない（保存した・消した）：iPhone 側でためている分も片づける
-function dropPull(r) {
+function dropPull(r, keep) {
   if (!pulls.delete(r.id)) return;
   pulled.add(r.id);
   notePulls();
   if (gap && gap.since === r.start) gap = null;
-  native({ cmd: "recDone", id: r.start });
+  if (!keep) native({ cmd: "recDone", id: r.start });
 }
 function recToast(res, late) {
   toast(res === "short" ? "記録が短すぎたので保存しませんでした"
@@ -1278,7 +1283,7 @@ function recToast(res, late) {
 const PULL_KEY = "hrTeamMonitor.pulls.v1";
 const unread = new Map();   // まだ読み直していない控え。読めるまで消さない
 const rowList = (x) => (Array.isArray(x) ? x : []);   // 前の版の待機情報にはない
-const packPull = (e) => ({ whole: !!e.whole, tail: e.tail || 0, recent: e.recent || [], redo: e.redo || [], ...(e.got ? { got: e.got } : {}) });
+const packPull = (e) => ({ whole: !!e.whole, tail: e.tail || 0, recent: e.recent || [], redo: e.redo || [], ...(e.got ? { got: e.got } : {}), ...(e.bin ? { bin: 1 } : {}) });
 function joinPulls(list) { for (const x of rowList(list)) { const n = x && typeof x === "object" ? x : { id: x }; if (Number.isSafeInteger(n.id) && !unread.has(n.id) && !pulls.has(n.id)) unread.set(n.id, n); } }
 if (NATIVE) try { joinPulls(JSON.parse(localStorage.getItem(PULL_KEY) || "[]")); } catch {}
 function notePulls() {
@@ -1294,7 +1299,7 @@ function addPull(r, more) {
   }
   if (!Number.isFinite(r.pullTo)) return;
   const n = isObj(r.pull) ? r.pull : {};
-  pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, whole: n.whole === true, tail: Number(n.tail) || 0, recent: rowList(n.recent).filter(isObj), redo: rowList(n.redo).filter(Array.isArray), got: isObj(n.got) ? n.got : undefined, extra: rowList(n.extra).filter((x) => isObj(x) && typeof x.name === "string" && (!x.s || (isObj(x.s) && Array.isArray(x.s.t) && isObj(x.s.hr)))), ...more });
+  pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, whole: n.whole === true, tail: Number(n.tail) || 0, recent: rowList(n.recent).filter(isObj), redo: rowList(n.redo).filter(Array.isArray), got: isObj(n.got) ? n.got : undefined, bin: n.bin === 1, extra: rowList(n.extra).filter((x) => isObj(x) && typeof x.name === "string" && (!x.s || (isObj(x.s) && Array.isArray(x.s.t) && isObj(x.s.hr)))), ...more });
 }
 // 記録の途中の保存。停止したときの保存が、どこにもできなかったときのために、直前の行に使った心拍も同じ保存に入れておく（live：停止していない印）
 const recentOf = (r) => [...athletes.values()].flatMap((a) => (a.recent || []).filter((h) => h.r === r).map((h) => { const x = { k: a.key, off: h.off, at: h.at, t: h.t, link: h.link, v: h.v }; return outlived(x) ? { ...x, ok: 1 } : x; }));
@@ -1308,12 +1313,12 @@ function adoptLive(e, ev) {
     pulls.delete(r.id); delete r.live; delete r.pullTo; delete r.pull; setMine(r.id, true);
     serial(r.id, () => db.update(r.id, (cur) => {   // 待っている間に届いていた、ほかの端末の版も、ここで合わせる
       if (!cur || !cur.live) return null;
-      delete cur.live; delete cur.pull;
+      delete cur.live; delete cur.pull; delete cur.pullTo;   // 届いた版をいっしょに保存したときは、停止した時刻（仮）も入っている
       const list = extraOf(e, r.id); if (!list.length) return cur;
       const { n, kept } = joinExtra(cur, cur.kept || [], list);
       if (kept.length) n.kept = kept;
       bump(n, nextVer(n)); become(r, n); return n;
-    })).then(() => settle(r.id, true), () => {});
+    })).then(() => { if (e.bin && trash.has(r.id)) dropTrash(r.id, false); settle(r.id, true); }, () => {});
     return false;
   }
   const t = (ev.samples || []).reduce((m, x) => Math.max(m, Number(x[0]) || 0), r.end);
@@ -2210,9 +2215,10 @@ function setMine(id, on) {
   for (const x of [...cloud.mine].slice(0, -500)) cloud.mine.delete(x);   // 新しい500件まで
   keepNote(CLOUD_MINE_KEY, JSON.stringify([...cloud.mine]));
 }
+const waits = (x) => !!(x.pullTo || x.live);   // まだ確定していない（取り込み待ち・途中保存のまま）
 // ほかの端末が知らない中身を持っているかもしれない記録：手動で戻した・この端末で直したあと、まだ iCloud に届いたと確かめていない・まだ確定していない・使わなかった元データを送り終えていない。
 // 別の端末の削除で消すときは、その中身を見て消したと分からなければ、消す前に控えを残す（toTrash）
-const alone = (x) => !!(x.re || x.pullTo || x.live || (x.kept && x.kept.length)) || cloud.mine.has(x.id);
+const alone = (x) => !!(x.re || waits(x) || (x.kept && x.kept.length)) || cloud.mine.has(x.id);
 // 消したと決まった時刻（番号 → 時刻）。この時刻までの版は、取り寄せている途中で遅れて届いても戻さない
 const CLOUD_GONE_KEY = "hrTeamMonitor.cloudGone.v1";
 const gone = {};
@@ -2250,14 +2256,22 @@ function addOrig(list, kept) {
 // 消す前の控え：戻した記録に、戻した時刻より新しい削除が届いたが、戻した記録を見て消したのかどうか分からない（消した端末の時計が進んでいる・前の版のアプリ）とき、
 // また、ほかの端末が知らない中身がある記録（alone）が消されるときも、消す前に、記録をまるごとここに残す。「きろく」の一覧に知らせを出し、元に戻せるようにする。
 // 20件まで。いっぱいなら、30日より前の控えから1件ずつ入れかえる。どれも新しければ、控えは捨てず、消すほうを待つ（片づけたら、次の確認で消える）
-const TRASH = "trash:", TRASH_MAX = 20, trash = new Map();   // 記録の番号 → { at：残した時刻, s }
+// 取り込み待ちの記録は、消える前の状態（待機情報・届いていた版）もそっくり入れ、iPhone 側の控えも片づけない：「元に戻す」で、取り込みの続きから始める（trashPull）
+const TRASH = "trash:", TRASH_MAX = 20, trash = new Map();   // 記録の番号 → { at：残した時刻, s, ev：取り込み待ちの記録を消している間に届いた、iPhone 側の返事 }
+const copyOf = (x) => JSON.parse(JSON.stringify(x)), ownExtra = (s) => ({ name: "", mod: 0, s, own: 1 });
+function rawOf(s) {
+  const e = pulls.get(s.id), x = copyOf(s);
+  if (e) { x.pull = copyOf({ ...packPull(e), extra: e.extra || [] }); if (x.live) x.live = { recent: x.pull.recent, redo: x.pull.redo }; }
+  if (x.live) delete x.pullTo;   // 途中保存：停止した時刻は、まだ仮のもの
+  return x;
+}
 async function toTrash(s) {
-  const key = TRASH + s.id, x = { at: Date.now(), s: strip(withOrig(s)) };
+  const key = TRASH + s.id, x = { at: Date.now(), s: waits(s) ? rawOf(s) : strip(withOrig(s)) };
   const old1 = trash.has(s.id) || trash.size < TRASH_MAX ? null : [...trash].sort((p, q) => p[1].at - q[1].at)[0];
   if (old1 && !(x.at - old1[1].at > 30 * 864e5)) return false;
   try {
     const old = trash.get(s.id) || (await soon(side.get(key)))?.value;   // 起動してすぐは、前の控えをまだ読み終えていないことがある：保存先も見る
-    if (isObj(old?.s)) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; }   // 前の控えがまだ残っている：上書きせず、1つに合わせる
+    if (isObj(old?.s)) joinTrash(x, old);
     await soon(side.put(key, x));
   } catch { return false; }
   trash.set(s.id, x);
@@ -2265,10 +2279,33 @@ async function toTrash(s) {
   return true;
 }
 const trashList = ({ kept, ...x }) => [x, ...(kept || []).map((k) => withNote(plain(k), x))];   // 控えの中の版を、全部ならべる（本体、残しておいた元データ）
-function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() => {}); }
+// 前の控えがまだ残っている：上書きせず、1つに合わせる。どちらかが取り込み待ちなら、そちらをもとにして、もう片方は、待っている間に届いた版と同じに扱う（取り込みが終わるときに合わせる）
+function joinTrash(x, old) {
+  const now = waits(x.s), was = waits(old.s);
+  if (!now && !was) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; return; }
+  const base = now ? x.s : old.s, more = now && was ? [] : trashList(now ? old.s : x.s);   // 両方とも取り込み待ち：控えから戻して、まだ待っている間にまた消された。新しいほうに、前の分も入っている
+  x.s = { ...base, pull: { ...base.pull, extra: [...rowList(base.pull?.extra), ...more.map(ownExtra)] } };
+  if (old.ev) x.ev = old.ev;
+}
+// 控えを片づける。取り込み待ちの記録の控えなら、iPhone 側の控えも片づける（done でない：控えから戻して、取り込みを続けている）
+function dropTrash(id, done = true) {
+  const x = trash.get(id); trash.delete(id);
+  if (done && x && waits(x.s) && !x.ev && !pulls.has(id) && !unread.has(id)) native({ cmd: "recDone", id: x.s.start });
+  return side.del(TRASH + id).catch(() => {});
+}
+// 取り込み待ちの記録を消している途中に、iPhone 側の返事が届いた：控えを残したのなら、返事も控えに入れる。入れられたら、iPhone 側の分は片づける（入れられなければ残し、戻すときにまた聞く）
+async function keepReply(e, ev) {
+  const id = e.r.id, x = trash.get(id);
+  if (!x || !waits(x.s) || x.ev || !(ev.seq === undefined || (e.seq && ev.seq >= e.seq))) return;
+  const { samples, known, cuts, end, cutsLost } = ev, y = { ...x, ev: { samples, known, cuts, end, cutsLost } };
+  try { await soon(side.put(TRASH + id, y)); } catch { return; }
+  if (trash.get(id) !== x) return;
+  trash.set(id, y); native({ cmd: "recDone", id: e.r.start });
+}
 // 控えに残した記録が（ほかの端末で戻されて）また一覧に戻った：控えの中身が、全部この記録の本体か、iCloud で確かめた原本に入っていれば、控えはいらない。1つでも入っていなければ、控えを残す
 async function trashDone(s, live, mine) {
-  const x = trash.get(s.id).s, me = plain(s), at = new Set(live.map((f) => cloud.seen.get(f.name)?.hk));
+  const x = trash.get(s.id).s; if (waits(x)) return;   // 取り込み待ちの控え：iPhone 側の心拍がまだ入っていない
+  const me = plain(s), at = new Set(live.map((f) => cloud.seen.get(f.name)?.hk));
   for (const k of [x, ...(x.kept || [])]) { const g = withNote(plain(k), x), c = covers(me, g, mine); if (c !== "yes" && !(c === "keep" && at.has(heartKey(g)))) return; }
   dropTrash(s.id);
   if (curView === "review" && reviewMode === "list") openHistory();
@@ -3004,9 +3041,8 @@ async function cloudMerge(items) {
         if (s && v > b.t) { await settle(id, true); continue; }   // 消したあとで直した・戻した記録：送り、確かめてから印を片づける
         if (s) {
           // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す。
-          // 戻した記録と、ほかの端末が知らない中身がある記録（alone）は、見て消したと分からなければ、消す前に控えを残す（残せなければ、まだ消さない）。
-          // 取り込み待ちの記録は、心拍がそろって確定してから控えを残して消す
-          if (!(await removeSession(id, async (x) => x && verOf(x) <= b.t && !unsaved(id) && (!alone(x) || (knewIt(b.t, id, verOf(x)) && !isBack(x)) || (!x.pullTo && !x.live && await toTrash(x)))).catch(() => false))) continue;
+          // 戻した記録と、ほかの端末が知らない中身がある記録（alone）は、見て消したと分からなければ、消す前に控えを残す（残せなければ、まだ消さない）
+          if (!(await removeSession(id, async (x) => x && verOf(x) <= b.t && !unsaved(id) && (!alone(x) || (!waits(x) && knewIt(b.t, id, verOf(x)) && !isBack(x)) || await toTrash(x))).catch(() => false))) continue;
           changed = true;
           if (openId === id) { reviewMode = "list"; if (curView === "review") openHistory(); }
         }
@@ -3075,7 +3111,7 @@ function settle(id, ask) {
     if (!s) { if (ask) for (const x of live) cloudWant(x.name); return; }
     if (s.pullTo || s.live) return;
     // 手元は「消す前の版」で、消したあとの版が iCloud にある：それを読んで、丸ごと置きかえる（cloudReceive）。消す前の心拍やメモとは合わせない
-    if (verOf(s) <= goneAt(id) && !isBack(s)) { if (ask) { for (const x of live) cloudWant(x.name); if (!live.length) cloudAgain(); } return; }   // 消された版だけのとき（待っている間に消された）：次の一覧で消す
+    if (verOf(s) <= goneAt(id) && !isBack(s)) { if (ask) for (const x of live) cloudWant(x.name); return; }
     if (live.some((x) => x.name === fileOf(s)) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && isOk(id, live)) {
       // そろっている：あとから出てきた、削除の印より古い版（消した記録の残り）と、用のすんだ削除の印だけを片づける
       const old = list.filter((x) => x.del || x.t <= goneAt(id));
@@ -3488,11 +3524,13 @@ async function openHistory() {
 }
 
 // ほかの端末の削除で消えた記録の控え（手動で戻した記録・ほかの端末が知らない中身があった記録）。あるときだけ、一覧の上に知らせを出す
-const trashNote = () => (!trash.size ? "" : `<div class="memoWarn"><span>ほかの端末の削除で消えた記録の控えが${trash.size}件残っています（${[...trash.values()].slice(0, 3).map((x) => fmtDate(x.s.start)).join("、")}${trash.size > 3 ? " ほか" : ""}）${trash.size >= TRASH_MAX ? "。控えがいっぱいです。片づけるまで、ほかの端末で消した記録が、この一覧に残ることがあります" : ""}</span> <button type="button" id="trashBack">元に戻す</button> <button type="button" id="trashDel">控えを消す</button></div>`);
+const trashNow = () => [...trash.values()].filter((x) => !pulls.get(x.s.id)?.bin);   // 戻している途中（取り込みを続けている）のものは出さない
+const trashNote = (l = trashNow()) => (!l.length ? "" : `<div class="memoWarn"><span>ほかの端末の削除で消えた記録の控えが${l.length}件残っています（${l.slice(0, 3).map((x) => fmtDate(x.s.start)).join("、")}${l.length > 3 ? " ほか" : ""}）${trash.size >= TRASH_MAX ? "。控えがいっぱいです。片づけるまで、ほかの端末で消した記録が、この一覧に残ることがあります" : ""}</span> <button type="button" id="trashBack">元に戻す</button> <button type="button" id="trashDel">控えを消す</button></div>`);
 async function trashRestore() {
   const first = { ok: 0, bad: [] }, rest = [];
-  for (const { s } of [...trash.values()]) {
-    try { if (await trashJoin(s)) { first.ok++; await dropTrash(s.id); } else rest.push(s); }
+  for (const x of trashNow()) {
+    const s = x.s;
+    try { if (waits(s)) { if (await trashPull(x)) first.ok++; } else if (await trashJoin(s)) { first.ok++; await dropTrash(s.id); } else rest.push(s); }
     catch (e) { first.bad.push(`${fmtDate(s.start)}：保存できませんでした（${(e && e.name) || "エラー"}）`); }
   }
   const res = await importBackup(new Blob([JSON.stringify({ app: "hr-team-monitor", version: 1, sessions: rest })]), first);
@@ -3514,9 +3552,29 @@ async function trashJoin(x) {
   if (out) cloudSend(out);
   return !!out;
 }
+// 取り込みを待っている間に消された記録：消える前と同じ「取り込み待ち」に戻し、続きから取り込む（iPhone 側の返事を控えてあれば、それを使う）。
+// 届いていた版と、いま一覧にある版（ほかの端末で直されて戻ってきた）も、取り込みが終わるときに合わせる。控えは、確定して保存できてから片づける（finishPull）
+async function trashPull(x) {
+  const id = x.s.id; let e = null;
+  await serial(id, async () => {
+    if (pulls.has(id) || unread.has(id) || (recording && recording.id === id)) return;
+    const cur = await db.get(id), r = copyOf(x.s);
+    if (cur && waits(cur)) return;
+    r.pull = { ...r.pull, bin: 1, extra: [...rowList(r.pull?.extra).map((v) => ({ ...v, own: 1 })), ...(cur ? trashList(strip(withOrig(cur))).map(ownExtra) : [])] };
+    r.re = Math.max(Date.now(), goneAt(id) + 1, r.re || 0, (cur && cur.re) || 0);
+    r.updatedAt = Math.max(nextVer(r, true), cur ? verOf(cur) + 1 : 0, r.re + (r.kept || []).length + 1);
+    if (checked.delete(id)) keepNote(CHECK_KEY, JSON.stringify([...checked]));   // 確定する前に閉じられても、次の起動で見つける
+    await db.put(r);
+    removed.delete(id); pulled.delete(id); addPull(r); e = pulls.get(id); notePulls();
+  });
+  if (!e) return false;
+  if (x.ev) backfill({ ...x.ev, since: x.s.start }); else { askWait = 3000; askNative(); }
+  return true;
+}
 async function trashClear() {
-  if (!confirm(`消えた記録の控え${trash.size}件を、この端末から消しますか？（元に戻せなくなります）`)) return;
-  for (const id of [...trash.keys()]) await dropTrash(id);
+  const l = trashNow();
+  if (!confirm(`消えた記録の控え${l.length}件を、この端末から消しますか？（元に戻せなくなります）`)) return;
+  for (const x of l) await dropTrash(x.s.id);
   openHistory();
 }
 
