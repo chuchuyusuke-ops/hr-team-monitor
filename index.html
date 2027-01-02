@@ -1159,7 +1159,7 @@ const isBlank = (r, k, off) => { const i = r.t.lastIndexOf(off); return i < 0 ||
 // 終了時刻：止めた時刻。心拍の行は秒に丸めてあるので、最後の行より前にはしない（バックアップから戻すときの確認と同じ）
 const endOf = (r, t) => Math.max(t, r.start + (r.t.length ? r.t[r.t.length - 1] : 0) * 1000);
 // 人が書いたもの（メモ・写真・まだ保存していない入力）があるか
-const hasNote = (r) => !!r.memo || !!(r.photos && r.photos.length) || edits.has(r.id);
+const hasNote = (r) => !!r.memo || !!(r.photos && r.photos.length) || unsaved(r.id);
 // 短すぎる記録か：止めた時刻で決める（心拍が少ししか届かなかっただけの長い練習は残す。3秒ぶんの行があれば、これまでどおり残す）。メモや写真があれば残す
 const tooShort = (r, stop) => stop - r.start < 3000 && r.t.length < 3 && !hasNote(r);
 // 同じ記録への保存・削除・iCloud の取り込みは、1つずつ順番に行う（途中に別の処理が割りこんで、消した記録が戻るのを防ぐ）
@@ -2162,7 +2162,7 @@ const side = (() => {
       t.oncomplete = () => res(out.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error("abort"));
     });
   };
-  return { put: (key, value) => tx("readwrite", (st) => st.put({ key, value })), del: (key) => tx("readwrite", (st) => st.delete(key)), all: () => tx("readonly", (st) => st.getAll()) };
+  return { get: (key) => tx("readonly", (st) => st.get(key)), put: (key, value) => tx("readwrite", (st) => st.put({ key, value })), del: (key) => tx("readwrite", (st) => st.delete(key)), all: () => tx("readonly", (st) => st.getAll()) };
 })();
 const inSide = new Set();   // いま別の保存先にもある覚え書き
 // 残せたら true（どちらにも書けなければ false。呼び出し側は、残っていないものとして扱う）
@@ -2235,9 +2235,12 @@ function addOrig(list, kept) {
 // 消す前に、記録をまるごとここに残す。「きろく」の一覧に知らせを出し、元に戻せるようにする（新しい20件まで）
 const TRASH = "trash:", trash = new Map();   // 記録の番号 → { at：残した時刻, s }
 async function toTrash(s) {
-  const x = { at: Date.now(), s: strip(withOrig(s)) }, old = trash.get(s.id);
-  if (old) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; }   // 前の控えがまだ残っている：上書きせず、1つに合わせる
-  try { await side.put(TRASH + s.id, x); } catch { return false; }
+  const key = TRASH + s.id, x = { at: Date.now(), s: strip(withOrig(s)) };
+  try {
+    const old = trash.get(s.id) || (await side.get(key))?.value;   // 起動してすぐは、前の控えをまだ読み終えていないことがある：保存先も見る
+    if (isObj(old?.s)) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; }   // 前の控えがまだ残っている：上書きせず、1つに合わせる
+    await side.put(key, x);
+  } catch { return false; }
   trash.set(s.id, x);
   for (const [id] of [...trash].sort((p, q) => q[1].at - p[1].at).slice(20)) dropTrash(id);
   return true;
@@ -2451,6 +2454,8 @@ function markEdit(s, what) {   // 書きかえる前に呼ぶ
 // （文は localStorage。そこに書けないときと、写真があるときは、記録とは別の IndexedDB）
 const DRAFT_KEY = "hrTeamMonitor.memoDrafts.v1", sideDrafts = {};
 function readDrafts() { const o = readNote(DRAFT_KEY); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; }
+// 書いたのに、まだ保存できていないものがあるか。開き直したすぐあとで、前回の下書きをまだ記録に戻していないときも、書いている途中と同じ（別の端末の削除で、記録も下書きも消えてしまわないように）
+const unsaved = (id) => edits.has(id) || [readDrafts()[id], sideDrafts[id]].some((d) => typeof d?.memo === "string");
 // 残せなかったもの（{ memo, photos }。全部残せたら null）を返す
 async function setDraft(id, d) {
   const o = readDrafts(), key = "draft:" + id, { photos, phLog, ...text } = d || {};
@@ -2930,6 +2935,7 @@ async function cloudMerge(items) {
   cloud.busy = true;
   let changed = false;
   try {
+    await sideReady;   // 別の保存先にある覚え書き（消した記録・メモの下書きなど）を読み終えてから始める
     const best = new Map(), names = new Map(), mods = new Map(), check = [], aged = [], daily = Math.abs(Date.now() - agedAt) > 864e5;   // 起動して最初の一覧と、開いたままなら1日に1回
     for (const it of items) {
       if (!isObj(it) || !/^\d{1,16}$/.test(it.id) || !/^\d{1,16}$/.test(it.t) || typeof it.name !== "string") continue;
@@ -2970,7 +2976,7 @@ async function cloudMerge(items) {
         if (s && v > b.t) { await settle(id, true); continue; }   // 消したあとで直した・戻した記録：送り、確かめてから印を片づける
         if (s) {
           // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す。戻した記録は、見て消したと分からなければ、消す前に控えを残す（残せなければ、まだ消さない）
-          if (!(await removeSession(id, async (x) => x && verOf(x) <= b.t && !edits.has(id) && (!x.re || (knewIt(b.t, id, verOf(x)) && !isBack(x)) || await toTrash(x))).catch(() => false))) continue;
+          if (!(await removeSession(id, async (x) => x && verOf(x) <= b.t && !unsaved(id) && (!x.re || (knewIt(b.t, id, verOf(x)) && !isBack(x)) || await toTrash(x))).catch(() => false))) continue;
           changed = true;
           if (openId === id) { reviewMode = "list"; if (curView === "review") openHistory(); }
         }
