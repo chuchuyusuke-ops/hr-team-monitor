@@ -2225,7 +2225,7 @@ const carry = (n, cur) => { for (const k of ["back", "guess", "orig"]) if (cur &
 // s.re：バックアップから手動で戻した時刻。戻すことは、元の記録の時刻とは別の、新しい操作。これより前に出された削除では、本体も元データも消えてはいけない。
 // 　守る印（back）を外すのは、本体も元データも、この時刻より新しい位置に置いて確かめたあと（finish）。そのあとは、どの端末（前の版のアプリも）から見ても、戻すより前の削除より新しい
 // s.orig：食い違いで使わなかった元データ（心拍だけ）。iCloud にあると確かめたあとも、この端末に持っておく。前の版のアプリは、いちばん新しいファイルのほかを片づけてしまうので、なくなっていたら送り直す
-const withOrig = (s) => { const l = [...(s.kept || []), ...(s.orig || []).map((k) => withNote({ ...k }, s)), ...rowList(s.pull?.extra).filter((x) => x.s && verOf(x.s) > goneAt(s.id)).map((x) => x.s)]; return l.length ? { ...s, kept: l } : s; };   // バックアップ・控えに入れる形
+const withOrig = (s) => { const l = [...(s.kept || []), ...(s.orig || []).map((k) => withNote({ ...k }, s)), ...extraUse(s.pull?.extra, s.id)]; return l.length ? { ...s, kept: l } : s; };   // バックアップ・控えに入れる形
 function addOrig(list, kept) {
   const out = [...(list || [])], have = new Set(out.map((k) => heartKey(k)));
   for (const k of kept || []) { const x = plain(k); for (const f of [...NOTE, "noteAt", "noteTag", "re"]) delete x[f]; x.updatedAt = verOf(k); if (!have.has(heartKey(x))) { have.add(heartKey(x)); out.push(x); } }
@@ -2369,6 +2369,8 @@ function saveSession(s, m) {
     let out = null;
     if (e) {   // 取り込み待ち：待っているほうに書く
       out = e.r;
+      const stay = verOf(out) <= goneAt(s.id);   // 書いている途中に消された：手元の記録は、直したので残る。届いていた分も残す
+      for (const x of e.extra || []) if (x.s && (stay || verOf(x.s) > goneAt(s.id))) x.own = 1;
       const got = extraOf(e, s.id);   // 書いている間に届いていた文・写真。いま書いた文を先に入れてから合わせる（out と s は同じもののことがある）
       applyEdit(out, s, m, Math.max(0, ...got.map(noteOf)));
       for (const x of got) { const note = mergeNote(out, x); setNote(putNote(out, note), note.noteAt); }
@@ -2407,13 +2409,15 @@ function addExtra(e, name, mod, s) {
   const had = (e.extra || []).filter((x) => !(x.name === name && !x.s)), g = sig(s);
   if (had.some((x) => x.s && x.name === name && x.mod === mod && sig(x.s) === g)) return false;
   const inside = had.some((x) => x.s && (sig(x.s) === g || covers(plain(x.s), s, sig(plain(x.s))) === "yes"));
-  if (!inside) for (const x of had) if (x.s && covers(s, x.s, g) === "yes") x.s = null;
-  e.extra = [...had.filter((x) => x.s || x.name !== name), { name, mod, s: inside ? null : s }];
+  let own = false;
+  if (!inside) for (const x of had) if (x.s && covers(s, x.s, g) === "yes") { own = own || !!x.own; x.s = null; }
+  e.extra = [...had.filter((x) => x.s || x.name !== name), { name, mod, s: inside ? null : s, ...(own ? { own: 1 } : {}) }];
   const none = e.extra.filter((x) => !x.s); if (none.length > 50) e.extra = e.extra.filter((x) => x.s || none.indexOf(x) >= none.length - 50);
   return true;
 }
-// 待っている記録に合わせる、ほかの端末の版（消す前の版は使わない）
-const extraOf = (e, id) => (e.extra || []).filter((x) => x.s && verOf(x.s) > goneAt(id)).map((x) => x.s);
+// 待っている記録に合わせる、ほかの端末の版（消す前の版は使わない）。
+// own：届いたあとに、この端末でメモ・写真を直した：直した記録の一部になっている。直すより前の削除が遅れて届いても、記録といっしょに残す（ふだんの記録では、届いた時点で合わせてあるので、同じ結果になる）
+const extraUse = (l, id) => rowList(l).filter((x) => x.s && (x.own || verOf(x.s) > goneAt(id))).map((x) => x.s), extraOf = (e, id) => extraUse(e.extra, id);
 // 記録 n に、届いていた版の心拍とメモ・写真を合わせる。使わなかった版は kept に足す
 function joinExtra(n, kept, list) {
   for (const s of list) {
