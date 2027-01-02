@@ -881,6 +881,7 @@ window.__nativeHR = (ev) => {
     case "cloudItemFailed": { const at = replyOf(ev); if (at?.now) { at.end(); uncount(ev.name); cloudAgain(); nextCheck(); } break; }   // 読めなかった：読めるまで、その記録の統合版の送信と片づけは待つ。読んだ回数には入れない（電波が戻ったら、すぐに読む）
     case "cloudWriteFailed":   // 書けなかった（exists：同じ名前で中身の違うファイルがもうある）。元のデータは端末にあるので、確かめてからやり直す
       cloud.seen.delete(ev.name); cloud.sent.delete(ev.name);
+      for (const a of cloud.alt.values()) if (ev.exists && a.names.includes(ev.name)) { a.names = a.names.filter((x) => x !== ev.name); saveAlt(); }   // 同じ名前のファイルを、ほかの端末が先に書いていた：こちらのものではない
       { const id = Number(String(ev.name).split("__")[0]); if (ev.exists && cloud.ok.has(id)) setOk(id, null); for (const k of resent.keys()) if (String(k).startsWith(id + "|")) resent.delete(k); }   // 書けなかった分は、送った回数に入れない
       if (cloud.on && ev.exists) cloudWant(ev.name);
       cloudAgain(); break;
@@ -1098,7 +1099,7 @@ function nativeResume(from, away) {
     if (!wasHidden) { gap = null; holdAll(); }
     lastResume = resumedAt = now; resumeFrom = from;
   } else resumeFrom = "";
-  if (!syncPending() && now - lastAsk < 1500) return;   // 二重に呼ばれても1回だけ（まだ返事がなければ、もう一度聞く）
+  if (!syncPending() && Math.abs(now - lastAsk) < 1500) return;   // 二重に呼ばれても1回だけ（まだ返事がなければ、もう一度聞く）
   askWait = 3000; askNative();
   cloudStart();   // ほかの端末で増えた記録を取りに行く
 }
@@ -1244,7 +1245,7 @@ function removeSession(id, known, tellCloud) {
     if (restored.delete(id)) saveRestored();
     if (cloud.out.delete(id)) saveOut();
     guesses.delete(id); if (fixes.delete(id)) saveFixes();
-    setOk(id, null);
+    setOk(id, null); dropAlt(id);
     if (tellCloud) cloudForget(id, top, cur ? verOf(cur) : 0);
     return true;
   });
@@ -2177,12 +2178,13 @@ const joinSide = {};   // 覚え書きの名前 → 別の保存先にあった�
 // 1件の記録＝iCloud の1ファイル。更新時刻（updatedAt）の新しいほうを残す。
 // 消した記録は「消した印」を置いて、ほかの端末でも消す。選手の名前・写真などの設定は端末ごと。
 const CLOUD_KEY = "hrTeamMonitor.cloud.v1", CLOUD_DEL_KEY = "hrTeamMonitor.cloudDeleted.v1";
-const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, bad: new Set(),
-  waiting: new Map(),   // 読むのを頼んで返事を待っているファイル → { mod：頼んだときの変更の印, at：頼んだ時刻, reqs：要求の番号 → そのときの変更の印 }
+const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, bad: new Map(),
+  waiting: new Map(),   // 読むのを頼んで返事を待っているファイル → { mod：頼んだときの変更の印, at・mono：頼んだ時刻, life：待つ長さ, reqs：要求の番号 → そのときの変更の印 }
   ok: new Map(), mods: new Map(), check: [],   // 確かめ終わったファイル・名前ごとの変更時刻・これから確かめる記録の番号
   files: new Map(),   // 記録の番号 → iCloud にあるファイル { best, list }
   seen: new Map(),    // 読んで、手元に取り込めたファイル → { sig：中身の印, mod：読んだ中身の変更の印（一覧と同じときだけ、確かめたことになる）, s：心拍（片づけてよいか確かめる間だけ持つ）, keep：食い違いを決められないので残す }
   sent: new Map(),    // 送った名前 → 時刻（続けて同じものを送らない）
+  alt: new Map(),     // こわれたファイルの代わりに送ったもの（mayAlt）
   later: new Set(),   // メモを書いている途中に新しい内容が届いた記録：書き終わったら画面に出す（catchUp）
   out: new Set() };   // 送ったが、iCloud に同じ中身があると読んで確かめるまで終わっていない記録の番号（アプリを閉じても残す）
 // 記録の番号の集まり・番号ごとの時刻を、覚え書きとして残す
@@ -2236,8 +2238,6 @@ async function toTrash(s) {
   return true;
 }
 function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() => {}); }
-// 削除の印の時刻の下のほう（997で割ったあまり）に、どの版を見て消したかの目印を入れる（1秒以内のずれなので、順番は変わらない）。受け取った側が持っている版と合えば、その版を知ったうえでの削除だと分かる
-const delTag = (id, v) => hashOf(`${id}|${v}`) % 997;
 // 控えに残した記録が（ほかの端末で戻されて）また一覧に戻った：控えの中身が、全部この記録の本体か、iCloud で確かめた原本に入っていれば、控えはいらない。1つでも入っていなければ、控えを残す
 async function trashDone(s, live, mine) {
   const x = trash.get(s.id).s, me = plain(s), at = new Set(live.map((f) => cloud.seen.get(f.name)?.hk));
@@ -2245,12 +2245,16 @@ async function trashDone(s, live, mine) {
   await dropTrash(s.id);
   if (curView === "review" && reviewMode === "list") openHistory();
 }
+// 削除の印の時刻の下のほう（997で割ったあまり）に、どの版を見て消したかの目印を入れる（1秒以内のずれなので、順番は変わらない）。受け取った側が持っている版と合えば、その版を知ったうえでの削除だと分かる
+const delTag = (id, v) => hashOf(`${id}|${v}`) % 997;
 const knewIt = (t, id, v) => t % 997 === delTag(id, v);
 // 一度、読んで同じ中身だと確かめたファイル（番号 → { m：名前の時刻とファイルの変更の印, n：確かめた回数, at：最後に読んだ時刻 }）。変わっていなければ、開き直しても読み直さない。
 // ただし、変更の印だけでは「変わっていない」と言いきれないことがある（変更の時刻が秒までしか分からない・時刻が同じまま大きさも同じ中身に変わる）。そこで、
 // ・印が秒までしか分からないときは、間をおいてもう1回だけ読む　・記録を開いたとき（10分に1回まで）　・1日に1回（起動したときにも）、1日以上読んでいない記録を古いものから3件だけ
 const CLOUD_OK_KEY = "hrTeamMonitor.cloudOk.v1", bootAt = Date.now();
-const okMark = (f) => `${f.t}|${f.mod ?? ""}`;
+// 原本（食い違いで使わなかった元データ）もある記録では、本体と原本の全部の印をつないだものにする（本体だけのときは、前の版と同じ形）：原本だけが変わっても分かる
+const okMark = (fs) => [...fs].sort((p, q) => p.t - q.t).map((f) => `${f.t}|${f.mod ?? ""}`).join();
+const okFiles = (id) => (cloud.files.get(id)?.list || []).filter((x) => !x.del && x.t > goneAt(id));   // 確かめるファイル（消した印と、その前の版のほか）
 if (NATIVE) { const o = readNote(CLOUD_OK_KEY); if (o && typeof o === "object") for (const id in o) if (Array.isArray(o[id])) cloud.ok.set(Number(id), { m: String(o[id][0]), n: Number(o[id][1]) || 0, at: Number(o[id][2]) || 0 }); }
 if (NATIVE) { joinFixes(readNote(FIX_KEY)); addIds(checked, readNote(CHECK_KEY)); }
 let okT = 0, twiceT = 0, agedAt = 0;
@@ -2261,19 +2265,20 @@ function setOk(id, f, at) {
   if (f) needTwice(id, f);
   if (!okT) okT = setTimeout(() => { okT = 0; try { localStorage.setItem(CLOUD_OK_KEY, JSON.stringify(Object.fromEntries([...cloud.ok].map(([k, e]) => [k, [e.m, e.n, e.at]])))); } catch {} }, 300);   // 残せなければ、次に開いたときに確かめ直すだけ
 }
-const isOk = (id, f) => { const e = cloud.ok.get(id); return !!e && e.m === okMark(f) && !e.due; };
-const readAgain = (id, f) => { cloud.ok.get(id).due = true; cloud.seen.delete(f.name); };
+const isOk = (id, f) => { const e = cloud.ok.get(id); return !!e && f.length > 0 && e.m === okMark(f) && !e.due; };
+const readAgain = (id, f) => { cloud.ok.get(id).due = true; for (const x of f) cloud.seen.delete(x.name); };
 const exact = (mod) => { const m = /^(\d+)-/.exec(mod); return !!m && Number(m[1]) % 1e6 !== 0; };   // 変更の時刻が、1秒より細かく分かっている
 function needTwice(id, f) {
   const e = cloud.ok.get(id);
-  if (e.due || e.n >= 2 || exact(f.mod)) return;
-  if (Math.abs(Date.now() - e.at) >= 20000 || (f.mod !== undefined && e.at < bootAt)) readAgain(id, f);
-  else if (!twiceT && f.mod !== undefined) twiceT = setTimeout(() => { twiceT = 0; cloudStart(); }, 21000);
+  if (e.due || e.n >= 2 || f.every((x) => exact(x.mod))) return;
+  const known = f.some((x) => x.mod !== undefined);
+  if (Math.abs(Date.now() - e.at) >= 20000 || (known && e.at < bootAt)) readAgain(id, f);
+  else if (!twiceT && known) twiceT = setTimeout(() => { twiceT = 0; cloudStart(); }, 21000);
 }
 // 画面で開いた記録を、もう一度確かめる
 function checkOpened(id) {
-  const f = cloud.files.get(id)?.best;
-  if (!cloudFree(id) || !f || !isOk(id, f) || Math.abs(Date.now() - cloud.ok.get(id).at) < 600000) return;
+  const f = okFiles(id);
+  if (!cloudFree(id) || !isOk(id, f) || Math.abs(Date.now() - cloud.ok.get(id).at) < 600000) return;
   readAgain(id, f); settle(id, true);
 }
 const verOf = (s) => Number.isSafeInteger(s.updatedAt) ? s.updatedAt : Number.isSafeInteger(s.end) ? s.end : s.id;
@@ -2765,8 +2770,39 @@ function takeRemote(r, s) {
 }
 // s のメモ・写真を、x のものに入れ替える（心拍だけを合わせるとき）
 const withNote = (s, x) => setNote(putNote(s, x), noteOf(x));
+// こわれていて読めないファイル（名前 → { mod：変更の印, n：続けて読めなかった回数, at・mono：最後に読んだ時刻 }）。名前だけでなく、変更の印との組で覚える：
+// 印が変わった・一覧から消えたら忘れる（戻ってきたら、また読む）。名前も印も同じまま中身だけが直ることもあるので、同じままでも間をあけて読み直す（30秒、1分、2分…、最大1時間おき）。
+// 通信の失敗（cloudItemFailed）は、ここには入れない
+const isBad = (name) => cloud.bad.has(name);
+const badWait = (name) => Math.min(3600000, 30000 * 2 ** (cloud.bad.get(name).n - 1));
+function noteBad(name, mod) { const b = cloud.bad.get(name); cloud.bad.set(name, { mod, n: b && b.mod === mod ? b.n + 1 : 1, ...clock() }); nextWatch(); }
+// 1件の記録について、こわれて残っているファイルの数
+const badOf = (id) => (cloud.files.get(id)?.list || []).filter((x) => !x.del && x.t > goneAt(id) && isBad(x.name)).length;
+// 送ったファイルがこわれていたら、別の名前で送り直す（代わりのファイル）。送り直したものもこわれるなら、くり返してもファイルが増えるだけなので、
+// ・3回目までは、すぐに送る。そのあとは間をあける（10分、20分、40分、最大1時間おき）：原因が直っても、前にこわれたファイルは直らないことがあるので、たまに1つだけ試す
+// ・こわれたファイルが3つをこえたら、この端末が前に送ってこわれた代わりのファイルを、古いほうから片づける（中身は手元の記録そのもの。ほかの端末が作ったかもしれないファイルは、こわれていても消さない）
+// ・回数と名前は端末に残すので、アプリを開き直しても続きから数える。残せなかったときも、一覧にあるこわれたファイルの数を見て、間をあける
+// cloud.alt：記録の番号 → { n：送った回数, at：最後に送った時刻, names：代わりに送った名前 }。読んで確かめられたら消す
+const BAD_MAX = 3, ALT_KEY = "hrTeamMonitor.cloudAlt.v1";
+const saveAlt = () => keepNote(ALT_KEY, JSON.stringify([...cloud.alt].map(([id, a]) => [id, a.n, a.at, a.names])));
+function addAlt(list) { for (const x of rowList(list)) if (Array.isArray(x) && Number.isSafeInteger(x[0]) && !cloud.alt.has(x[0])) cloud.alt.set(x[0], { n: Number(x[1]) || 0, at: Number(x[2]) || 0, names: rowList(x[3]).filter((q) => typeof q === "string").slice(-20) }); }
+if (NATIVE) addAlt(readNote(ALT_KEY));
+joinSide[ALT_KEY] = (x) => addAlt(x);
+function dropAlt(id) { if (cloud.alt.delete(id)) saveAlt(); }
+function mayAlt(id, what) {   // いま、代わりのファイル（what：中身の印）を送ってよいか。よければ数える。本体と原本をいっしょに送る分は、まとめて1回と数える
+  const a = cloud.alt.get(id) || { n: badOf(id) > BAD_MAX ? 3 : 0, at: Date.now(), names: [] }, gone = Math.abs(Date.now() - a.at);
+  cloud.alt.set(id, a);
+  if (a.now && gone < 3000) { if (a.now.has(what)) return false; a.now.add(what); return true; }
+  if (a.n >= 3 && gone < Math.min(3600000, 600000 * 2 ** (a.n - 3))) { saveAlt(); return false; }
+  a.n++; a.at = Date.now(); a.now = new Set([what]); saveAlt();
+  return true;
+}
+function tidyAlt(id) {
+  const f = cloud.files.get(id), own = f ? f.list.filter((x) => isBad(x.name) && cloud.alt.get(id)?.names.includes(x.name)).sort((p, q) => p.t - q.t) : [];
+  for (const x of own.slice(0, Math.max(0, Math.min(own.length - 1, badOf(id) - BAD_MAX)))) { f.list = f.list.filter((y) => y !== x); cloud.bad.delete(x.name); native({ cmd: "cloudRemove", name: x.name }); }
+}
 // iCloud にある name のファイルがこわれていて、手元の s なら読める形で送れる。手元の版も読めない形（長すぎるメモなど）なら、名前を変えて送っても同じなので、送り直してファイルを増やさない
-const broken = (name, s) => { if (!cloud.bad.has(name)) return false; try { sanitizeSession(JSON.parse(JSON.stringify(strip(s))), []); return true; } catch { return false; } };
+const broken = (name, s) => { if (!isBad(name)) return false; try { sanitizeSession(JSON.parse(JSON.stringify(strip(s))), []); return true; } catch { return false; } };
 const cloudFree = (id) => cloud.on && cloud.state === "ready" && !pulls.has(id) && !unread.has(id) && !(recording && recording.id === id);
 // iCloud に送る。送っただけでは終わりにせず、一覧に出たものを読んで、中身が同じだと確かめるまで cloud.out に残す
 function cloudSend(s) {
@@ -2774,11 +2810,14 @@ function cloudSend(s) {
   if (!cloud.out.has(s.id)) { cloud.out.add(s.id); saveOut(); }
   cloudPut(s, verOf(s));
 }
+const justSent = (name) => Math.abs(Date.now() - (cloud.sent.get(name) || 0)) < 3000;   // 端末の時計が戻っても、送れなくならないように
 function cloudPut(s, t) {
   const name = `${s.id}__${t}.json`, now = Date.now();
-  if (now - (cloud.sent.get(name) || 0) < 3000) return;   // 送ったばかり：一覧に出るのを待つ
-  for (const [k, v] of cloud.sent) if (now - v >= 3000) cloud.sent.delete(k);
+  if (justSent(name)) return;   // 送ったばかり：一覧に出るのを待つ
+  for (const k of [...cloud.sent.keys()]) if (!justSent(k)) cloud.sent.delete(k);
   cloud.sent.set(name, now);
+  const a = cloud.alt.get(s.id) || (badOf(s.id) ? { n: 0, at: 0, names: [] } : null);   // こわれたファイルがある間に送った名前は、覚えておく（それもこわれていたら、片づけられるように）
+  if (a && !a.names.includes(name)) { a.names = [...a.names, name].slice(-20); cloud.alt.set(s.id, a); saveAlt(); }
   const { kept, ...x } = strip(s); x.updatedAt = t;
   native({ cmd: "cloudPut", id: String(s.id), t: String(t), json: JSON.stringify(x) });
 }
@@ -2787,18 +2826,35 @@ function cloudPut(s, t) {
 // 番号は時刻から始める：画面を読み直す前に頼んだ要求の、遅い返事と取り違えない。reqFrom までの番号（読み直す前・同期をオフにする前の要求）への返事は、受け取らない
 let reqNo = Date.now(), reqFrom = reqNo, waitT = 0;
 const REPLY = 120000;
-const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && Date.now() - w.at < REPLY; };
+// 頼んでからの時間。端末の時計は、戻ったり進んだりすることがある：戻ることのない時計（performance.now）で計る。画面が止まっていた間はそちらが進まないことがあるので、時計が進んだ分も見る
+const since = (w) => Math.max(performance.now() - w.mono, Date.now() - w.at);
+const clock = () => ({ at: Date.now(), mono: performance.now() });
+const asking = (name) => { const w = cloud.waiting.get(name); return !!w && w.mod === cloud.mods.get(name) && since(w) < w.life; };
 function cloudWant(name) {
-  if (asking(name) || cloud.bad.has(name)) return;
+  if (asking(name) || (isBad(name) && since(cloud.bad.get(name)) < badWait(name))) return;
   // 読むたびに変更の印が変わるなど、いつまでも確かめ終わらないとき：11回目からは間をあける（最大10分）。1時間読んでいなければ、数え直す。読めなかった分・まだ入れられなかった分は数えない（uncount）
   if (Math.abs(Date.now() - (resent.get("get|" + name)?.at || 0)) > 3600000) uncount(name);
   if (tooOften("get|" + name, 0, 10, 600000)) { cloudAgain(); return; }
   const mod = cloud.mods.get(name), reqs = [...(cloud.waiting.get(name)?.reqs || [])].slice(-20);
-  cloud.waiting.set(name, { mod, at: Date.now(), reqs: new Map([...reqs, [++reqNo, mod]]) }); native({ cmd: "cloudGet", name, req: reqNo });
-  waitFor(REPLY + 5000);
+  cloud.waiting.set(name, { mod, ...clock(), life: REPLY, reqs: new Map([...reqs, [++reqNo, mod]]) }); native({ cmd: "cloudGet", name, req: reqNo });
+  nextWatch();
 }
 const uncount = (name) => resent.delete("get|" + name);
-const waitFor = (ms) => { if (!waitT) waitT = setTimeout(() => { waitT = 0; if (cloud.waiting.size) cloudStart(); }, ms); };
+// 期限は、要求ごとに持つ。頼む・返事が来る・失敗する・期限が切れるたびに、残りのうち、いちばん早い期限に合わせて1つの目ざましを掛け直す（先に頼んだ分の目ざましが、あとから頼んだ分の期限より前に鳴って、それきりにならないように）。
+// 鳴ったら一覧から確かめ直す：期限の切れた分は、そこで頼み直す。期限が切れたまま残る分（一覧が届かない・回数の歯止めで待っている）は、cloudAgain の間隔（30秒〜10分）で確かめる
+function nextWatch() {
+  clearTimeout(waitT); waitT = 0;
+  if (!cloud.on) return;
+  let ms = Infinity;
+  for (const w of cloud.waiting.values()) { const left = w.life - since(w); if (left > 0) ms = Math.min(ms, left); }
+  for (const [name, b] of cloud.bad) { const left = badWait(name) - since(b); if (left > 0) ms = Math.min(ms, left); }
+  if (ms < Infinity) waitT = setTimeout(watchDue, ms + 500);
+}
+function watchDue() {
+  waitT = 0;
+  for (const [name, w] of cloud.waiting) if (since(w) >= w.life && !cloud.mods.has(name)) cloud.waiting.delete(name);   // もう一覧にないファイルは、待たない
+  cloudStart(); cloudAgain(); nextWatch();
+}
 const reading = () => { let n = 0; for (const k of cloud.waiting.keys()) if (asking(k)) n++; return n; };
 // 返事が、どの要求のものかを確かめる。{ mod：その中身の変更の印, now：いまの一覧と同じ中身か, end：待つのを終える（手元に合わせ終わるまでは、同じものを頼まない） }。頼んだ覚えのない番号（画面を読み直す前の要求など）なら null。
 // この画面が頼んだものなら、遅れて届いた・もう一度届いた返事でも、中身は捨てずに合わせる（now でない）：iCloud のファイルは、もう別の中身に変わっているかもしれない
@@ -2807,8 +2863,8 @@ function replyOf(ev) {
   const w = cloud.waiting.get(ev.name), old = ev.req === undefined, mine = old || (ev.req > reqFrom && ev.req <= reqNo);   // old：番号のない返事
   const mod = old ? (w ? w.mod : cloud.mods.get(ev.name)) : w?.reqs.get(ev.req), now = (old || !!w?.reqs.has(ev.req)) && mod === cloud.mods.get(ev.name);
   if (w) w.reqs.delete(ev.req);
-  if (w && !now) { w.at = Math.min(w.at, Date.now() - REPLY + 3000); clearTimeout(waitT); waitT = 0; waitFor(3500); }
-  return mine ? { mod, now, end: () => { if (now && cloud.waiting.get(ev.name) === w) cloud.waiting.delete(ev.name); } } : null;
+  if (w && !now) { const left = Math.min(w.life - since(w), 3000); Object.assign(w, clock(), { life: Math.max(0, left) }); nextWatch(); }
+  return mine ? { mod, now, end: () => { if (now && cloud.waiting.get(ev.name) === w) cloud.waiting.delete(ev.name); nextWatch(); } } : null;
 }
 // 読めない・書けないものがある：間をあけて、もう一度一覧から確かめる（30秒、1分、2分…、最大10分おき）
 let againT = 0, againWait = 30000;
@@ -2833,7 +2889,7 @@ function setCloud(on) {
   cloud.on = on;
   try { localStorage.setItem(CLOUD_KEY, on ? "on" : "off"); } catch {}
   if (on) { cloud.state = "checking"; native({ cmd: "cloudStart" }); }
-  else { cloud.state = "off"; cloud.waiting.clear(); reqFrom = reqNo; cloud.sent.clear(); cloud.again = null; cloud.check = []; native({ cmd: "cloudStop" }); }   // 待っていた返事はもう受け取らない。次にオンにしたとき、必要な分を頼み直す
+  else { cloud.state = "off"; cloud.waiting.clear(); reqFrom = reqNo; cloud.sent.clear(); cloud.again = null; cloud.check = []; nextWatch(); native({ cmd: "cloudStop" }); }   // 待っていた返事はもう受け取らない。次にオンにしたとき、必要な分を頼み直す
   renderCloud();
 }
 function renderCloud() {
@@ -2846,7 +2902,10 @@ function renderCloud() {
     : cloud.state === "unavailable" ? "⚠ iCloud が使えません。設定アプリ → 自分の名前 → iCloud で、サインインと iCloud Drive をオンにしてください"
     : cloud.state === "ready" ? `オン：同じ Apple ID の端末と記録をそろえています${cloud.lastAt ? `（最終確認 ${hm(cloud.lastAt)}）` : ""}`
     : "オン：iCloud を確認しています…";
-  $("cloudState").classList.toggle("bad", cloud.on && cloud.state === "unavailable");
+  // そろえられていない記録：送り直しても、またこわれたファイルになる。間をあけて試しながら、直るのを待っている
+  const stuck = cloud.on && cloud.state === "ready" ? [...cloud.alt].filter(([id, a]) => a.n >= 3 && badOf(id)).length : 0;
+  if (stuck) $("cloudState").textContent += `　⚠ ${stuck}件の記録を iCloud にそろえられていません。記録はこの端末に残っています。自動でやり直します`;
+  $("cloudState").classList.toggle("bad", cloud.on && (cloud.state === "unavailable" || stuck > 0));
 }
 // 名前が同じだけで、中身をまだ確かめていない記録（cloud.check）を、一度に6件まで読んで確かめる
 let checking = false;
@@ -2867,7 +2926,7 @@ async function cloudMerge(items) {
       const id = Number(it.id), t = Number(it.t), del = it.del === true;
       if (!names.has(id)) names.set(id, []);
       names.get(id).push({ t, del, name: it.name, up: it.up, mod: it.mod });
-      if (!del && cloud.mods.has(it.name) && cloud.mods.get(it.name) !== it.mod) { cloud.seen.delete(it.name); cloud.bad.delete(it.name); }   // 同じ名前のまま、中身が入れかわったかもしれない：読み直す
+      if (!del && cloud.mods.has(it.name) && cloud.mods.get(it.name) !== it.mod) cloud.seen.delete(it.name);   // 同じ名前のまま、中身が入れかわったかもしれない：読み直す
       if (!del) mods.set(it.name, it.mod);
       const b = best.get(id);
       if (!b || t > b.t || (t === b.t && del)) best.set(id, { t, del, name: it.name, up: it.up, mod: it.mod });
@@ -2875,6 +2934,7 @@ async function cloudMerge(items) {
     for (const [id, list] of names) for (const f of list) if (f.del) noteGone(id, f.t);   // 先に覚える：取り寄せ中の古い版が、このあと届いても戻らない
     for (const [n, m] of cloud.mods) if (!mods.has(n) && cloud.seen.has(n)) mods.set(n, m);   // 一覧からいったん消えて、別の中身で戻ってきても分かるように
     cloud.mods = mods;
+    for (const [n, b] of cloud.bad) if (!mods.has(n) || mods.get(n) !== b.mod) cloud.bad.delete(n);   // 一覧から消えた・変更の印が変わった：こわれていたことは忘れて、また読む
     cloud.files = new Map([...best].map(([id, b]) => [id, { best: b, list: names.get(id) }]));
     const local = new Map((await db.all()).map((s) => [s.id, s]));
     for (const e of pulls.values()) local.set(e.r.id, e.r);   // 取り込み待ちの記録は、手元で直しているもの
@@ -2907,13 +2967,17 @@ async function cloudMerge(items) {
         for (const f of list) if (f.name !== b.name) native({ cmd: "cloudRemove", name: f.name });   // 消した記録の古いファイルを片づける
         continue;
       }
+      for (const f of list) if (!f.del && f.t > goneAt(id) && isBad(f.name)) cloudWant(f.name);   // こわれていたファイル：間をあけて読み直す
       const e = pulls.get(id);
       if (e && e.unsaved) await keepExtra(e);
       if (e) { for (const f of list) if (!f.del && f.t > goneAt(id) && !(e.extra || []).some((x) => x.name === f.name && x.mod === f.mod)) cloudWant(f.name); continue; }   // 取り込み待ち：読むだけ。合わせるのは確定するとき
       // ふつうは、手元と同じ名前のファイルが1つだけある。一度読んで同じ中身だと確かめてあれば（cloud.ok）、読み直さない
-      if (s && list.length === 1 && b.name === fileOf(s) && !(s.kept && s.kept.length)) {
+      // 原本もある記録（本体のほかにも、残すと決めたファイルがある）も、全部の印が前に確かめたときと同じなら、読み直さない
+      const all = okFiles(id);
+      if (s && all.length === list.length && b.name === fileOf(s) && !(s.kept && s.kept.length)) {
         const sending = cloud.out.has(id) || isBack(s);
-        if (!sending && isOk(id, b)) { needTwice(id, b); if (isOk(id, b)) { if (daily && Math.abs(Date.now() - cloud.ok.get(id).at) > 864e5) aged.push([id, b]); continue; } }
+        if (!sending && isOk(id, all)) { needTwice(id, all); if (isOk(id, all)) { if (daily && Math.abs(Date.now() - cloud.ok.get(id).at) > 864e5) aged.push([id, all]); continue; } }
+        if (list.length > 1) { await settle(id, true); continue; }
         if (asking(b.name) || (b.up === false && cloud.seen.has(b.name))) continue;   // 送っている途中・読み返している途中も、終わるまで待つ
         if (!sending && !cloud.seen.has(b.name)) { check.push(id); continue; }   // 名前だけでは、中身が同じとは限らない。はじめの1回は、少しずつ読んで確かめる
       }
@@ -2960,16 +3024,16 @@ function tooOften(id, mine, free = 4, max = 864e5) {
 function settle(id, ask) {
   return serial(id, async () => {
     if (!cloudFree(id)) return;
-    const list = cloud.files.get(id)?.list || [], live = list.filter((x) => !x.del && x.t > goneAt(id) && !cloud.bad.has(x.name));
+    const list = cloud.files.get(id)?.list || [], live = list.filter((x) => !x.del && x.t > goneAt(id) && !isBad(x.name));
     let s = await db.get(id);
     if (!s) { if (ask) for (const x of live) cloudWant(x.name); return; }
     if (s.pullTo || s.live) return;
     // 手元は「消す前の版」で、消したあとの版が iCloud にある：それを読んで、丸ごと置きかえる（cloudReceive）。消す前の心拍やメモとは合わせない
     if (verOf(s) <= goneAt(id) && !isBack(s)) { if (ask) for (const x of live) cloudWant(x.name); return; }
-    if (live.length === 1 && live[0].name === fileOf(s) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && isOk(id, live[0])) {
+    if (live.some((x) => x.name === fileOf(s)) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && isOk(id, live)) {
       // そろっている：あとから出てきた、削除の印より古い版（消した記録の残り）と、用のすんだ削除の印だけを片づける
       const old = list.filter((x) => x.del || x.t <= goneAt(id));
-      if (live[0].up !== false && old.length) { cloud.files.get(id).list = list.filter((x) => !old.includes(x)); for (const x of old) native({ cmd: "cloudRemove", name: x.name }); }
+      if (live.every((x) => x.up !== false) && old.length) { cloud.files.get(id).list = list.filter((x) => !old.includes(x)); for (const x of old) native({ cmd: "cloudRemove", name: x.name }); }
       return;
     }
     const me = plain(s), mine = sig(me), done = [];
@@ -2986,6 +3050,8 @@ function settle(id, ask) {
       if (!h) { hold = true; if (ask) cloudWant(x.name); else if (!reading()) cloudAgain(); continue; }
       if (!h.keep) { top = Math.max(top, x.t); done.push(x); }
     }
+    if (!hold) tidyAlt(id);
+    if (!hold && s.orig) s = await origBack(s, me, live, mine);
     const kept = await sendKept(s, me, live, mine, hold); s = kept.s;
     if (!hold && !kept.room) { s = { ...s }; bump(s, nextVer(s, true)); await db.put(s); cloudSend(s); cloudAgain(); return; }   // 元データを削除の印より新しい時刻で送れるように、本体の版を先に進める
     const at = live.find((x) => x.name === fileOf(s));
@@ -2993,7 +3059,7 @@ function settle(id, ask) {
     if (!hold && (!at || verOf(s) < top || cloud.seen.get(at.name).sig !== mine)) {
       if (at || verOf(s) < top || broken(fileOf(s), s)) {   // いちばん新しい版が手元と同じ中身なら、その時刻に合わせるだけ。ちがえば（同じ名前のファイルがこわれていて読めないときも）、使われていない名前で送る
         const twin = live.find((x) => x.t === top && cloud.seen.get(x.name)?.sig === mine);
-        if (!twin && tooOften(id, mine)) { cloudAgain(); return; }
+        if (!twin && (!at && broken(fileOf(s), s) ? !mayAlt(id, mine) : tooOften(id, mine))) { renderCloud(); cloudAgain(); return; }
         s = { ...s }; bump(s, twin ? twin.t : nextVer(s)); await db.put(s);
         if (!twin) cloudSend(s); else return finish(s, twin);
       } else cloudSend(s);
@@ -3011,6 +3077,12 @@ function settle(id, ask) {
       if (isBack(s) && verOf(s) < from) { s = { ...s }; bump(s, Math.max(nextVer(s, true), from)); await db.put(s); cloudSend(s); cloudAgain(); return; }
       if (s.back || s.kept) { const { back, kept: k, ...x } = s; s = x; if (k) s.orig = addOrig(s.orig, k); await db.put(s); }   // 元データと守る印は、1回の保存でいっしょに外す（失敗したら、両方とも残る）。元データの心拍は、手元にも持っておく
       againWait = 30000;
+      if (cloud.alt.has(id)) {   // 代わりのファイルを確かめられた：この端末が送ってこわれていたものは、もういらない
+        const mine = list.filter((x) => isBad(x.name) && cloud.alt.get(id).names.includes(x.name)), f = cloud.files.get(id);
+        if (f) f.list = f.list.filter((x) => !mine.includes(x));
+        for (const x of mine) { cloud.bad.delete(x.name); native({ cmd: "cloudRemove", name: x.name }); }
+        dropAlt(id); renderCloud();
+      }
       if (cloud.out.delete(id)) saveOut();
       if (restored.delete(id)) saveRestored();
       if (trash.has(id)) await trashDone(s, live, mine);
@@ -3019,12 +3091,30 @@ function settle(id, ask) {
       const keep = live.filter((x) => x.name !== at.name && cloud.seen.get(x.name)?.keep && cloud.seen.get(x.name).s);
       for (const x of keep) for (const y of keep) { const p = cloud.seen.get(x.name), q = cloud.seen.get(y.name); if (y.t > x.t && y.up !== false && (p.sig === q.sig || covers(q.s, p.s, q.sig) === "yes")) rm.add(x); }
       for (const x of rm) if (!x.del && cloud.mods.get(x.name) !== x.mod) rm.delete(x);   // 中身が変わった：読んで確かめるまで片づけない
+      // 読んでから時間がたったファイル：名前も変更の印も同じまま、中身が変わっていることがある。片づける直前に読み直し、全部が手元に入っていると確かめてから片づける
+      const old = [...rm].filter((x) => !x.del && x.t > goneAt(id) && Math.abs(Date.now() - (cloud.seen.get(x.name)?.at || 0)) > 5000);
+      for (const x of old) { rm.delete(x); cloud.seen.delete(x.name); }
       const f = cloud.files.get(id);
       if (f) f.list = f.list.filter((x) => ![...rm].some((y) => y.name === x.name));
       for (const x of rm) { cloud.seen.delete(x.name); native({ cmd: "cloudRemove", name: x.name }); }
       for (const x of live) { const g = cloud.seen.get(x.name); if (g) g.s = null; }   // 確かめ終わった心拍は、持ち続けない
+      for (const x of old) cloudWant(x.name);
+      const rest = live.filter((x) => !rm.has(x));
+      if (!old.length) setOk(id, rest, Math.min(...rest.map((x) => cloud.seen.get(x.name)?.at || Date.now())));
     }
   }).catch((e) => { console.warn("cloud settle", e); cloudAgain(); });
+}
+// 確かめ終わって手元にも持っている原本（s.orig）が、iCloud からなくなっていたら（前の版のアプリが片づけたなど）、もう一度送る分（s.kept）に戻す。
+// 手元の本体か、ほかの原本に、内容がすべて入っているものは、もういらない
+async function origBack(s, me, live, mine) {
+  const at = new Set(live.map((x) => cloud.seen.get(x.name)?.hk)), all = [...s.orig, ...(s.kept || [])].map((k) => withNote(plain(k), me));
+  const need = s.orig.filter((k, i) => covers(me, all[i], mine) !== "yes" && !all.some((q, j) => j !== i && (verOf(q) > verOf(k) || (verOf(q) === verOf(k) && j < i)) && covers(q, all[i], sig(q)) === "yes"));
+  const back = need.filter((k) => !at.has(heartKey(plain(k))));
+  if (!back.length && need.length === s.orig.length) return s;
+  const n = { ...s, orig: need.filter((k) => !back.includes(k)) }; if (!n.orig.length) delete n.orig;
+  if (back.length) { n.kept = s.kept || []; for (const k of back) n.kept = addKept(n.kept, withNote({ ...k, updatedAt: verOf(k) }, s)); }
+  await db.put(n);
+  return n;
 }
 // 食い違いで使わなかった元データ（s.kept）を、別のファイルとして iCloud に残す。ok：全部が、送り終わって、読んで確かめられた。room：送るのに使える時刻がある。
 // 確かめられても、ここでは記録の中から外さない（本体も確かめられたときに、finish がまとめて外す）。送れない間・アプリを閉じている間も、記録の中に残っているので、次の確認でまた送る
@@ -3033,7 +3123,7 @@ async function sendKept(s, me, live, mine, hold) {
   const used = new Set((cloud.files.get(s.id)?.list || []).map((x) => x.name)), left = [];
   // 戻した記録を守っている間は、元データを本体のすぐ手前（1分以内）に置く。離れた古い時刻のままだと、守り終わったあとに、戻すより前の削除の知らせが遅れて届いたとき、本体だけが残って元データが片づけられる。
   // もう古い時刻で送ってあるものは、本体を確かめられてから、1回だけ送り直す（本体の時刻は、直すたびに進む）
-  const over = s.re > 0 && verOf(s) > s.re ? s.re : 0, near = isBack(s) && !hold ? Math.max(verOf(s) - 60000, over) : 0, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
+  const over = s.re > 0 && verOf(s) > s.re ? s.re : 0, near = hold ? 0 : isBack(s) ? Math.max(verOf(s) - 60000, over) : over, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
   let ok = true, room = true;
   for (const k of s.kept) {
     const p = setNote(plain(k), noteOf(k)), g = sig(p);   // メモの時刻を決めておく：送る名前（時刻）が変わっても、同じ中身だと分かるように
@@ -3048,13 +3138,14 @@ async function sendKept(s, me, live, mine, hold) {
       if (hold) continue;   // もう送ってあるかもしれない（名前は本体の版で変わる）：iCloud の版を全部読んでから決める
       t = verOf(s) - 1;
     }
-    while (cloud.seen.has(`${s.id}__${t}.json`) || broken(`${s.id}__${t}.json`, k)) t--;   // 別の中身のファイル・こわれていて読めないファイルがある名前は使わない
+    let alt = false;   // 前に送ったものが、こわれていた
+    while (cloud.seen.has(`${s.id}__${t}.json`) || broken(`${s.id}__${t}.json`, k)) { alt = alt || isBad(`${s.id}__${t}.json`); t--; }   // 別の中身のファイル・こわれていて読めないファイルがある名前は使わない
     const name = `${s.id}__${t}.json`;
-    if (t <= Math.max(goneAt(s.id), isBack(s) ? over : 0)) { room = false; continue; }   // 前の削除の印（戻した時刻）と本体の間に、使える時刻が残っていない
+    if (t <= Math.max(goneAt(s.id), over)) { room = false; continue; }   // 前の削除の印（戻した時刻）と本体の間に、使える時刻が残っていない
     if (used.has(name)) continue;   // まだ読んでいない同じ名前がある：読んで確かめるまで待つ
     used.add(name);
     // 前の版のアプリは、いちばん新しいファイルのほかを片づけてしまう：送っても片づけられるくり返しなら、間をあける（送って確かめられるまで、手元に残る）
-    if (Date.now() - (cloud.sent.get(name) || 0) < 3000 || tooOften(`${s.id}|${g}`, g)) continue;
+    if (justSent(name) || (alt ? !mayAlt(s.id, g) : tooOften(`${s.id}|${g}`, g))) continue;
     cloudPut(p, t);
   }
   if (left.length === s.kept.length) return { s, ok, room };
@@ -3070,12 +3161,14 @@ async function cloudReceive(name, json, at) {
   try { s = sanitizeSession(JSON.parse(json), []); } catch {}
   if (!m || !s || s.id !== Number(m[1])) {   // 読めないファイルは取りに行き直さない（中身が変わったら、また読む）。残りのファイルだけで、続きを進める
     at.end(); if (!at.now) return;
-    cloud.bad.add(name); if (m) await settle(Number(m[1]));
+    noteBad(name, at.mod); if (m) await settle(Number(m[1]));
+    renderCloud();
     nextCheck(); return;
   }
+  if (cloud.bad.delete(name)) { nextWatch(); renderCloud(); }   // 読めるように直っていた
   s.updatedAt = Number(m[2]); delete s.kept;
   let used = false;   // 届いた中身を使い終わったか
-  const id = s.id, now = () => at.now && at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, mod: at.mod, at: Date.now() }); };
+  const id = s.id, now = () => at.now && at.mod === cloud.mods.get(name), see = (x) => { used = true; if (now()) cloud.seen.set(name, { ...x, hk: heartKey(s0), mod: at.mod, at: Date.now() }); }, s0 = s;
   await serial(id, async () => {
     at.end();
     if (!cloud.on || (recording && recording.id === id) || unread.has(id)) return;
@@ -3089,7 +3182,7 @@ async function cloudReceive(name, json, at) {
       // 届いたら、すぐに端末にも保存する。保存できなければ、覚えたまま、次の確認でもう一度保存する
       cur = e.r; used = true;
       const more = addExtra(e, name, at.mod, s), busy = memoBusy(id), noted = !busy && takeRemote(cur, s);   // 書いている途中：メモは、書き終わってから合わせる
-      if (busy) cloud.later.add(id);
+      if (busy && more) cloud.later.add(id);
       if (more) e.unsaved = Date.now();
       if (!more && !noted) return;
       await putPull(e);
@@ -3106,8 +3199,8 @@ async function cloudReceive(name, json, at) {
       // 開いている記録のメモを書いている途中でも、保存してある記録には、届いた文・写真・消した印をすぐに合わせて残す（iCloud のファイルは、書き終わる前に消えることがある）。
       // 画面の文はそのまま。書いた文は、保存するときに、書き始める前の文をもとにして合わせる（applyEdit）。書かずに離れたら、新しい内容を画面に出す（catchUp）
       const p = plain(cur), res = mergeRec(p, s);
-      if (memoBusy(id)) cloud.later.add(id);
       const g = sig(res.m), same = g === sig(p), got = g === sig(s);
+      if (!same && memoBusy(id)) cloud.later.add(id);
       const was = noteOf(cur), n = !same ? carry({ ...res.m }, cur) : noteOf(res.m) > was ? setNote(holdMemo({ ...cur }, was), noteOf(res.m)) : setNote({ ...cur }, was);
       const v = got && s.updatedAt >= verOf(cur) ? s.updatedAt : same ? verOf(cur) : nextVer(n);
       n.updatedAt = v;
@@ -3149,7 +3242,7 @@ function tick() {
   // アプリが止められていた：「戻ってきた」の知らせより先にここが動いたら、記録する前に今の状態を聞く
   if (tickGap(now)) nativeResume("gap");
   // 返事がまだなら聞き直す（3秒、6秒、12秒…、最大30秒おき）。その間も記録は進める
-  else if (NATIVE && !nativeHidden && syncPending() && now - lastAsk >= askWait) { askWait = Math.min(30000, askWait * 2); askNative(); }
+  else if (NATIVE && !nativeHidden && syncPending() && Math.abs(now - lastAsk) >= askWait) { askWait = Math.min(30000, askWait * 2); askNative(); }
   lastTick = now;
   keepAwake();
   if (athletes.size) {
