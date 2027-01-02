@@ -1435,6 +1435,10 @@ test("【11-R9】待っている間に、この端末で記録を消した → �
 test("【11-R9】食い違う心拍（A の0秒が161）の版が待っている間に届いて、iCloud から消える → 確定した心拍は変わらず、届いた元の版も、原本として残る", async (b, u) => {
   const p = await u9(b, u); const c = { ...p.c, hr: { ...p.c.hr, "ble:A": [150, ...col(p.c).slice(1)] }, updatedAt: p.c.updatedAt + 2000, memo: "" }; await p.evaluate((s) => file(s), c); await sync(p, 3); await p.evaluate((id) => { for (const n in G.files) if (n.startsWith(id)) delete G.files[n]; }, c.id); await fin9(p); await rest(p); const s = await one(p); eq([col(s)[0], col(s, "C").slice(0, 3)], [160, [130, 131, 132]], "手元"); yes((await lives(p, s.id)).some((q) => col(q)[0] === 150), "届いた元の版が残っていない"); await run(p, 3500); await quiet(p); clean(p); });
 
+for (const [w, mine] of [["手元にない記録", 0], ["手元にある記録の新しい版（選手C・文・写真つき）", 1]]) for (const n of [1, 3, 10]) test(`【11-R9】${w}が届いたが、保存に${n}回失敗し、その間に iCloud のファイルが消える → 保存できるようになったら、届いた中身がそのまま入り、iCloud にも戻る`, async (b, u) => {
+  const far = { ...full, hr: { ...full.hr, "ble:C": [130, 131, 132, ...Array(60).fill(null)] }, people: { ...full.people, "ble:C": { name: "ひなた", maxHr: 190, chara: "" } }, memo: "別の端末の文", photos: [PNG], updatedAt: full.updatedAt + 90000 }, p = await boot(b, u, { db: mine ? [{ ...full }] : [] }); await p.evaluate(() => { G.strict = true; }); await cloudOn(p); await sync(p, 3); await p.evaluate(([s, n]) => { G.files = {}; file(s); fail.put = n; list(); }, [far, n]); await run(p, 200); yes(await p.evaluate(() => G.gets.length > 0), "読んだ（試験の前提）"); await p.evaluate(() => { G.files = {}; });
+  for (let i = 0; i < (n > 3 ? 60 : 8); i++) { await sync(p, 1); await p.clock.runFor(10000); await p.waitForTimeout(3); } await rest(p, 3); const s = await one(p); eq([h63(s), col(s, "C")?.slice(0, 3), s.memo, nPh(s)], ["63行", [130, 131, 132], "別の端末の文", 1], "手元"); yes((await lives(p)).some((q) => J(col(q, "C")?.slice(0, 3)) === "[130,131,132]" && q.memo === "別の端末の文"), "iCloud"); await run(p, 3500); await quiet(p); clean(p); });
+
 // ---- R10：メモを書いている間に届いた、別の端末の文と写真 ----
 // 63行の記録を開いて local を書いている間に、別の端末の文 remote と写真1枚の版が届く
 const far10 = (o = {}) => newMemo("remote", 90000, [""], { photos: [PNG], ...o });
