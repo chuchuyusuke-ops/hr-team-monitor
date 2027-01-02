@@ -1236,7 +1236,7 @@ function removeSession(id, known, tellCloud) {
   return serial(id, async () => {
     const e = pulls.get(id);
     const cur = e ? e.r : known || tellCloud ? await db.get(id) : null;
-    if (known && !known(cur)) return false;
+    if (known && !(await known(cur))) return false;
     if (e) { e.gone = true; notePulls(); }
     try { await db.del(id); }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
@@ -1250,7 +1250,7 @@ function removeSession(id, known, tellCloud) {
     if (cloud.out.delete(id)) saveOut();
     guesses.delete(id); if (fixes.delete(id)) saveFixes();
     setOk(id, null);
-    if (tellCloud) cloudForget(id, top);
+    if (tellCloud) cloudForget(id, top, cur ? verOf(cur) : 0);
     return true;
   });
 }
@@ -2210,9 +2210,32 @@ if (NATIVE) addIds(restored, readNote(CLOUD_BACK_KEY));
 function saveRestored() { return keepNote(CLOUD_BACK_KEY, JSON.stringify([...restored])); }
 const isBack = (s) => s.back === true || restored.has(s.id);
 // この端末の中だけで使う項目。iCloud に送る中身と、バックアップには入れない
-const LOCAL = ["back", "guess", "pull", "live"];
+const LOCAL = ["back", "guess", "pull", "live", "orig"];
 const strip = (s) => { const x = { ...s }; for (const k of LOCAL) delete x[k]; return x; };
-const carry = (n, cur) => { for (const k of ["back", "guess"]) if (cur && cur[k] !== undefined) n[k] = cur[k]; return n; };
+const carry = (n, cur) => { for (const k of ["back", "guess", "orig"]) if (cur && cur[k] !== undefined) n[k] = cur[k]; return n; };
+// s.re：バックアップから手動で戻した時刻。戻すことは、元の記録の時刻とは別の、新しい操作。これより前に出された削除では、本体も元データも消えてはいけない。
+// 　守る印（back）を外すのは、本体も元データも、この時刻より新しい位置に置いて確かめたあと（finish）。そのあとは、どの端末（前の版のアプリも）から見ても、戻すより前の削除より新しい
+// s.orig：食い違いで使わなかった元データ（心拍だけ）。iCloud にあると確かめたあとも、この端末に持っておく。前の版のアプリは、いちばん新しいファイルのほかを片づけてしまうので、なくなっていたら送り直す
+const withOrig = (s) => { const l = [...(s.kept || []), ...(s.orig || []).map((k) => withNote({ ...k }, s))]; return l.length ? { ...s, kept: l } : s; };   // バックアップ・控えに入れる形
+function addOrig(list, kept) {
+  const out = [...(list || [])], have = new Set(out.map((k) => heartKey(k)));
+  for (const k of kept || []) { const x = plain(k); for (const f of [...NOTE, "noteAt", "noteTag", "re"]) delete x[f]; x.updatedAt = verOf(k); if (!have.has(heartKey(x))) { have.add(heartKey(x)); out.push(x); } }
+  return out.sort((p, q) => q.updatedAt - p.updatedAt).slice(0, 50);
+}
+// 消す前の控え：戻した記録に、戻した時刻より新しい削除が届いたが、戻した記録を見て消したのかどうか分からない（消した端末の時計が進んでいる・前の版のアプリ）とき、
+// 消す前に、記録をまるごとここに残す。「きろく」の一覧に知らせを出し、元に戻せるようにする（新しい20件まで）
+const TRASH = "trash:", trash = new Map();   // 記録の番号 → { at：残した時刻, s }
+async function toTrash(s) {
+  const x = { at: Date.now(), s: strip(withOrig(s)) };
+  try { await side.put(TRASH + s.id, x); } catch { return false; }
+  trash.set(s.id, x);
+  for (const [id] of [...trash].sort((p, q) => q[1].at - p[1].at).slice(20)) dropTrash(id);
+  return true;
+}
+function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() => {}); }
+// 削除の印の時刻の下のほう（997で割ったあまり）に、どの版を見て消したかの目印を入れる（1秒以内のずれなので、順番は変わらない）。受け取った側が持っている版と合えば、その版を知ったうえでの削除だと分かる
+const delTag = (id, v) => hashOf(`${id}|${v}`) % 997;
+const knewIt = (t, id, v) => t % 997 === delTag(id, v);
 // 一度、読んで同じ中身だと確かめたファイル（番号 → { m：名前の時刻とファイルの変更の印, n：確かめた回数, at：最後に読んだ時刻 }）。変わっていなければ、開き直しても読み直さない。
 // ただし、変更の印だけでは「変わっていない」と言いきれないことがある（変更の時刻が秒までしか分からない・時刻が同じまま大きさも同じ中身に変わる）。そこで、
 // ・印が秒までしか分からないときは、間をおいてもう1回だけ読む　・記録を開いたとき（10分に1回まで）　・1日に1回（起動したときにも）、1日以上読んでいない記録を古いものから3件だけ
@@ -2468,7 +2491,7 @@ Object.assign(joinSide, {
   [CLOUD_DEL_KEY]: (x) => addTimes(cloudDels, x),
 });
 const sideReady = side.all().then((list) => {
-  for (const { key, value } of list) { inSide.add(key); const f = joinSide[key]; try { if (key.startsWith("draft:")) sideDrafts[key.slice(6)] = value; else if (f && NATIVE) f(parsed(value)); } catch (e) { console.warn("side", key, e); } }
+  for (const { key, value } of list) { if (key.startsWith(TRASH)) { if (NATIVE && isObj(value?.s)) trash.set(Number(key.slice(TRASH.length)), value); continue; } inSide.add(key); const f = joinSide[key]; try { if (key.startsWith("draft:")) sideDrafts[key.slice(6)] = value; else if (f && NATIVE) f(parsed(value)); } catch (e) { console.warn("side", key, e); } }
 }).catch(() => {});
 let memoView = null;   // いま開いているメモ欄 { id, s：その画面の記録, refresh, draw, save, warn }
 // 開いている記録に、保存できた新しい内容を出す（書いている途中なら、書き終わるまで作り直さない）
@@ -2609,7 +2632,7 @@ function mergeRec(a, b) {
   }
   const { win, ...note } = mergeNote(a, b);
   let lossA = false, lossB = false;
-  const m = { id: a.id, start: a.start, end: 0, t: [], hr: {}, people: {}, ...note, updatedAt: Math.max(verOf(a), verOf(b)) };
+  const re = Math.max(a.re || 0, b.re || 0), m = { id: a.id, start: a.start, end: 0, t: [], hr: {}, people: {}, ...note, ...(re ? { re } : {}), updatedAt: Math.max(verOf(a), verOf(b)) };
   setNote(m, note.noteAt);
   if (a.memoOnly) return { m: { ...m, memoOnly: true, start: win.start, end: win.end }, lossA, lossB };
   const rank = Math.max(hrRank(a), hrRank(b));
@@ -2728,9 +2751,10 @@ if (NATIVE) addTimes(cloudDels, readNote(CLOUD_DEL_KEY));
 function writeCloudDels() { keepNote(CLOUD_DEL_KEY, JSON.stringify(cloudDels)); }
 // 記録を消したことを覚えておき、iCloud に「消した印」を置く（つながっていないときは、次につながったときに置く）
 // ver：消した記録の更新時刻。時計が進んだ端末で直した記録でも消えるように、削除の時刻はそれより前にしない
-function cloudForget(id, ver) {
+function cloudForget(id, ver, seen) {
   if (!NATIVE) return;
-  const t = Math.max(Date.now(), ver || 0);
+  let t = Math.max(Date.now(), ver || 0);
+  t += (delTag(id, seen) - t % 997 + 997) % 997;
   cloudDels[id] = t; writeCloudDels(); noteGone(id, t);
   if (cloud.on && cloud.state === "ready") native({ cmd: "cloudDel", id: String(id), t: String(t) });
 }
@@ -2801,11 +2825,12 @@ async function cloudMerge(items) {
       if (recording && recording.id === id) continue;
       const s = local.get(id), v = s ? verOf(s) : -1, list = names.get(id) || [];
       if (b.del) {
-        if (s && v <= b.t && isBack(s)) { await revive(id); continue; }   // 戻した記録：iCloud にあると確かめるまで、前の削除の印では消さない
+        const knew = s && knewIt(b.t, id, v), late = s && s.re > 0 && b.t > s.re;   // knew：手元と同じ版を見て消した。late：戻したあとの削除
+        if (s && v <= b.t && isBack(s) && !(knew && late)) { await revive(id); continue; }   // 戻した記録：iCloud にあると確かめるまで、前の削除の印では消さない（戻した記録を見て、わざわざ消したときだけは消す）
         if (s && v > b.t) { await settle(id, true); continue; }   // 消したあとで直した・戻した記録：送り、確かめてから印を片づける
         if (s) {
-          // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す
-          if (!(await removeSession(id, (x) => x && verOf(x) <= b.t && !edits.has(id)).catch(() => false))) continue;
+          // 順番を待つ間に直されていないか、消す直前にもう一度くらべる。消せなければ、次の確認でまた消す。戻した記録は、見て消したと分からなければ、消す前に控えを残す（残せなければ、まだ消さない）
+          if (!(await removeSession(id, async (x) => x && verOf(x) <= b.t && !edits.has(id) && (!x.re || (knewIt(b.t, id, verOf(x)) && !isBack(x)) || await toTrash(x))).catch(() => false))) continue;
           changed = true;
           if (openId === id) { reviewMode = "list"; if (curView === "review") openHistory(); }
         }
@@ -2870,7 +2895,12 @@ function settle(id, ask) {
     if (s.pullTo || s.live) return;
     // 手元は「消す前の版」で、消したあとの版が iCloud にある：それを読んで、丸ごと置きかえる（cloudReceive）。消す前の心拍やメモとは合わせない
     if (verOf(s) <= goneAt(id) && !isBack(s)) { if (ask) for (const x of live) cloudWant(x.name); return; }
-    if (live.length === 1 && live[0].name === fileOf(s) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && isOk(id, live[0])) return;
+    if (live.length === 1 && live[0].name === fileOf(s) && !cloud.out.has(id) && !isBack(s) && !(s.kept && s.kept.length) && isOk(id, live[0])) {
+      // そろっている：あとから出てきた、削除の印より古い版（消した記録の残り）と、用のすんだ削除の印だけを片づける
+      const old = list.filter((x) => x.del || x.t <= goneAt(id));
+      if (live[0].up !== false && old.length) { cloud.files.get(id).list = list.filter((x) => !old.includes(x)); for (const x of old) native({ cmd: "cloudRemove", name: x.name }); }
+      return;
+    }
     const me = plain(s), mine = sig(me), done = [];
     let hold = false, top = 0, heart = 0;
     for (const x of live) {
@@ -2905,7 +2935,10 @@ function settle(id, ask) {
       // 確かめた分から順に外すと、そのあとに届いた前の削除の印で、本体だけが新しい版で送り直され、元データが消えてしまう
       const now = (x) => (cloud.files.get(id)?.list || []).some((y) => y.name === x.name && y.mod === x.mod && y.up !== false);   // 確かめている間に届いた一覧でも、変わっていない
       if (!now(at) || !kept.ok) { cloudAgain(); return; }
-      if (s.back || s.kept) { s = { ...s }; delete s.back; delete s.kept; await db.put(s); }   // 元データと守る印は、1回の保存でいっしょに外す（失敗したら、両方とも残る）
+      // 戻した記録：守りを外す前に、本体を「戻した時刻」より新しくする（元データを、そのすぐ手前に置けるだけの間もあける）。元データも、次の確認でその近くへ送り直す
+      const from = (s.re || 0) + (s.kept || []).length + 1;
+      if (isBack(s) && verOf(s) < from) { s = { ...s }; bump(s, Math.max(nextVer(s, true), from)); await db.put(s); cloudSend(s); cloudAgain(); return; }
+      if (s.back || s.kept) { const { back, kept: k, ...x } = s; s = x; if (k) s.orig = addOrig(s.orig, k); await db.put(s); }   // 元データと守る印は、1回の保存でいっしょに外す（失敗したら、両方とも残る）。元データの心拍は、手元にも持っておく
       againWait = 30000;
       if (cloud.out.delete(id)) saveOut();
       if (restored.delete(id)) saveRestored();
@@ -2929,7 +2962,7 @@ async function sendKept(s, me, live, mine, hold) {
   const used = new Set((cloud.files.get(s.id)?.list || []).map((x) => x.name)), left = [];
   // 戻した記録を守っている間は、元データを本体のすぐ手前（1分以内）に置く。離れた古い時刻のままだと、守り終わったあとに、戻すより前の削除の知らせが遅れて届いたとき、本体だけが残って元データが片づけられる。
   // もう古い時刻で送ってあるものは、本体を確かめられてから、1回だけ送り直す（本体の時刻は、直すたびに進む）
-  const near = isBack(s) && !hold ? verOf(s) - 60000 : 0, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
+  const over = s.re > 0 && verOf(s) > s.re ? s.re : 0, near = isBack(s) && !hold ? Math.max(verOf(s) - 60000, over) : 0, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
   let ok = true, room = true;
   for (const k of s.kept) {
     const p = setNote(plain(k), noteOf(k)), g = sig(p);   // メモの時刻を決めておく：送る名前（時刻）が変わっても、同じ中身だと分かるように
@@ -2946,7 +2979,7 @@ async function sendKept(s, me, live, mine, hold) {
     }
     while (cloud.seen.has(`${s.id}__${t}.json`) || broken(`${s.id}__${t}.json`, k)) t--;   // 別の中身のファイル・こわれていて読めないファイルがある名前は使わない
     const name = `${s.id}__${t}.json`;
-    if (t <= goneAt(s.id)) { room = false; continue; }   // 前の削除の印と本体の間に、使える時刻が残っていない
+    if (t <= Math.max(goneAt(s.id), isBack(s) ? over : 0)) { room = false; continue; }   // 前の削除の印（戻した時刻）と本体の間に、使える時刻が残っていない
     if (used.has(name)) continue;   // まだ読んでいない同じ名前がある：読んで確かめるまで待つ
     used.add(name);
     // 前の版のアプリは、いちばん新しいファイルのほかを片づけてしまう：送っても片づけられるくり返しなら、間をあける（送って確かめられるまで、手元に残る）
@@ -2993,6 +3026,7 @@ async function cloudReceive(name, json, at) {
       // 手元は消す前の版、届いたのは消したあとに戻した・直した版：保存できてから、丸ごと置きかわる（保存できなければ、手元の版が残る）。
       // 書いている途中のメモは消さない（保存するときに、新しい版へ入れる）
       if (cur.guess) s.guess = cur.guess;   // 切断の照合待ちは、この端末にしかない
+      if (cur.re && !knewIt(goneAt(id), id, verOf(cur)) && !(await toTrash(cur))) throw new Error("trash");   // 戻した記録で、見て消したと分からない：控えを残してから
       await db.put(setNote(s, noteOf(s))); see({ sig: sig(s), s: null });
       if (cloud.out.delete(id)) saveOut();
     } else {
@@ -3008,11 +3042,13 @@ async function cloudReceive(name, json, at) {
       n.updatedAt = v;
       // どちらかの値を使わず、どちらが正しいか決められない：使わなかったほうの元データを、同じ保存の中に残す。
       // iCloud の版のほうを使わなかったときも同じ：iCloud のファイルは、確かめ終わる前に、同じ名前のまま中身が変わる・前の削除の印や前の版のアプリに片づけられることがある。本体も元データも iCloud にそろったと確かめたら外す（finish）
-      let kept = res.lossA ? addKept(cur.kept || [], cur) : cur.kept || [];
-      if (res.lossB) kept = addKept(kept, s);
+      const held = (x) => (cur.orig || []).some((k) => heartKey(k) === heartKey(plain(x)));   // もう手元に持っている元データ（読み直しただけ）
+      let kept = res.lossA && !held(cur) ? addKept(cur.kept || [], cur) : cur.kept || [];
+      if (res.lossB && !held(s)) kept = addKept(kept, s);
       if (kept.length) n.kept = kept;
+      if (s.re > (n.re || 0)) n.re = s.re;
       // 手元の中身が変わらなくても、元データを残すことにしたときは保存する（保存を省くと、使わなかった版がどこにも残らない）
-      if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur) || kept.length !== (cur.kept || []).length) await db.put(n);
+      if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur) || kept.length !== (cur.kept || []).length || n.re !== cur.re) await db.put(n);
       if (!later) see({ sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
       if (same) return;
       s = n;
@@ -3183,8 +3219,9 @@ async function openHistory() {
   try { list = (await allSessions()).sort((x, y) => y.start - x.start); } catch { failed = true; }
   if (recording) list = list.filter((s) => s.id !== recording.id);
   const tools = `<div class="rvTools"><button class="primary" id="memoNew">＋ 練習メモだけ書く</button>
-    <button id="bkOut">💾 バックアップ</button><button id="bkIn">📂 バックアップから戻す</button></div>`;
+    <button id="bkOut">💾 バックアップ</button><button id="bkIn">📂 バックアップから戻す</button></div>` + trashNote();
   const bindTools = () => {
+    if ($("trashBack")) { $("trashBack").onclick = trashRestore; $("trashDel").onclick = trashClear; }
     $("memoNew").onclick = newMemoOnly;
     $("bkOut").onclick = () => exportBackup();
     $("bkIn").onclick = () => { $("bkInput").value = ""; $("bkInput").click(); };
@@ -3216,6 +3253,20 @@ async function openHistory() {
   body.querySelectorAll(".sess").forEach((el) => {
     el.onclick = () => openSession(list[+el.dataset.i]);
   });
+}
+
+// ほかの端末の削除で消えたが、わざわざ戻した記録だったので残しておいた控え。あるときだけ、一覧の上に知らせを出す
+const trashNote = () => (!trash.size ? "" : `<div class="memoWarn"><span>戻した記録が、ほかの端末の削除で消えました。控えが${trash.size}件残っています（${[...trash.values()].slice(0, 3).map((x) => fmtDate(x.s.start)).join("、")}${trash.size > 3 ? " ほか" : ""}）</span> <button type="button" id="trashBack">元に戻す</button> <button type="button" id="trashDel">控えを消す</button></div>`);
+async function trashRestore() {
+  const l = [...trash.values()].map((x) => x.s);
+  await importBackup(new Blob([JSON.stringify({ app: "hr-team-monitor", version: 1, sessions: l })]));
+  const have = new Set(await db.keys().catch(() => [])); for (const s of l) if (have.has(s.id)) await dropTrash(s.id);
+  openHistory();
+}
+async function trashClear() {
+  if (!confirm(`消えた記録の控え${trash.size}件を、この端末から消しますか？（元に戻せなくなります）`)) return;
+  for (const id of [...trash.keys()]) await dropTrash(id);
+  openHistory();
 }
 
 function personStats(s, k) {
@@ -3362,7 +3413,7 @@ async function exportBackup() {
   try { list = await allSessions(); } catch { toast("記録を読み込めませんでした。もう一度お試しください"); return; }
   if (recording) list = list.filter((x) => x.id !== recording.id);
   if (!list.length) { toast("まだ記録がありません"); return; }
-  list = list.map((x) => strip(unread.has(x.id) || x.live ? { ...x, lost: true } : x));   // まだ確定していない途中保存
+  list = list.map((x) => strip(withOrig(unread.has(x.id) || x.live ? { ...x, lost: true } : x)));   // まだ確定していない途中保存
   const text = JSON.stringify({ app: "hr-team-monitor", version: 1, exported: Date.now(), sessions: list });
   const d = new Date();
   const fname = `practice_backup_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.json`;
@@ -3402,6 +3453,7 @@ function sanitizeSession(x, notes) {
   if (x.lost === true || Number.isFinite(x.pullTo)) out.lost = true;   // 裏の心拍を取り込みきれていない記録（書き出したときに取り込み待ちだったものも）
   if (Number.isSafeInteger(x.updatedAt) && x.updatedAt > 0) out.updatedAt = x.updatedAt;   // 最後に直した時刻（iCloud 同期で使う）
   if (Number.isSafeInteger(x.stopped) && x.stopped > 0 && !out.lost) out.stopped = x.stopped;   // 心拍まで確定した記録の、停止した時刻
+  if (Number.isSafeInteger(x.re) && x.re > 0) out.re = x.re;   // バックアップから手動で戻した時刻
   if (Number.isSafeInteger(x.noteAt) && x.noteAt > 0) out.noteAt = x.noteAt;   // メモ・写真を最後に直した時刻
   if (Number.isSafeInteger(x.noteTag)) out.noteTag = x.noteTag;
   if (Number.isSafeInteger(x.memoAt) && x.memoAt > 0 && Number.isSafeInteger(x.memoTag)) { out.memoAt = x.memoAt; out.memoTag = x.memoTag; if (x.memoEst === true) out.memoEst = true; }   // 文だけを最後に直した時刻
@@ -3517,7 +3569,7 @@ async function importBackup(file) {
       catch (e) { res.bad.push(`${label}：${e instanceof BkError ? e.message : "読み込めませんでした"}`); continue; }
       if (have.has(s.id)) { res.dup++; continue; }     // すでにある記録は上書きしない
       // 消したあとで、わざわざ戻した記録：消した印より新しくする（消した端末の時計が進んでいることもあるので、この端末の時計だけで決めない）
-      if (NATIVE && goneAt(s.id) >= verOf(s)) bump(s, nextVer(s, true));
+      if (NATIVE) { s.re = Math.max(Date.now(), goneAt(s.id) + 1); if (goneAt(s.id) >= verOf(s)) bump(s, Math.max(nextVer(s, true), s.re + (s.kept || []).length + 1)); } else delete s.re;
       if (NATIVE) s.back = true;   // 戻した印。記録と同じ1回の保存で書く（途中で閉じられても、印だけがなくなって前の削除で消えることがない）
       let dup = false;
       try {   // 戻している間に iCloud などから入った記録も上書きしない
