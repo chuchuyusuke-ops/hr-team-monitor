@@ -2235,12 +2235,14 @@ function addOrig(list, kept) {
 // 消す前に、記録をまるごとここに残す。「きろく」の一覧に知らせを出し、元に戻せるようにする（新しい20件まで）
 const TRASH = "trash:", trash = new Map();   // 記録の番号 → { at：残した時刻, s }
 async function toTrash(s) {
-  const x = { at: Date.now(), s: strip(withOrig(s)) };
+  const x = { at: Date.now(), s: strip(withOrig(s)) }, old = trash.get(s.id);
+  if (old) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; }   // 前の控えがまだ残っている：上書きせず、1つに合わせる
   try { await side.put(TRASH + s.id, x); } catch { return false; }
   trash.set(s.id, x);
   for (const [id] of [...trash].sort((p, q) => q[1].at - p[1].at).slice(20)) dropTrash(id);
   return true;
 }
+const trashList = ({ kept, ...x }) => [x, ...(kept || []).map((k) => withNote(plain(k), x))];   // 控えの中の版を、全部ならべる（本体、残しておいた元データ）
 function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() => {}); }
 // 控えに残した記録が（ほかの端末で戻されて）また一覧に戻った：控えの中身が、全部この記録の本体か、iCloud で確かめた原本に入っていれば、控えはいらない。1つでも入っていなければ、控えを残す
 async function trashDone(s, live, mine) {
@@ -3445,7 +3447,7 @@ async function trashJoin(x) {
   await serial(x.id, async () => {
     const cur = pulls.has(x.id) || (recording && recording.id === x.id) ? null : await db.get(x.id);
     if (!cur) return;
-    const { kept: l, ...body } = x, { n, kept } = joinExtra(cur, cur.kept || [], [body, ...(l || []).map((k) => withNote(plain(k), x))]);
+    const { n, kept } = joinExtra(cur, cur.kept || [], trashList(x));
     if (kept.length) n.kept = kept;
     n.re = Math.max(Date.now(), goneAt(x.id) + 1, cur.re || 0); n.updatedAt = Math.max(nextVer(n, true), n.re + kept.length + 1);
     await db.put(n); out = n;
