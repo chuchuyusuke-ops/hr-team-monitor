@@ -3752,7 +3752,7 @@ function sanitizeSession(x, notes) {
   // 食い違いで使わなかった元データ：読めるものだけを引きつぐ
   if (Array.isArray(x.kept)) {
     const kept = [];
-    for (const k of x.kept.slice(0, 50)) try { const { kept: _, ...y } = k, s = sanitizeSession(y, []); if (s.id === id) kept.push(s); } catch {}
+    for (const k of x.kept.slice(0, 200)) try { const { kept: _, ...y } = k, s = sanitizeSession(y, []); if (s.id === id) kept.push(s); } catch {}
     if (kept.length) out.kept = kept;
   }
   return out;
