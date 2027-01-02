@@ -1238,7 +1238,7 @@ function removeSession(id, known, tellCloud) {
     if (e) { e.r.gone = true; dropPull(e.r); }
     if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null); if (tellCloud) removed.add(id);
-    let top = cur ? verOf(cur) : 0;   // 消すのは、この端末が中身を知っている版まで（まだ読んでいない新しい版は、ほかの端末が直したもの）
+    let top = cur ? Math.max(verOf(cur), (cur.re || 0) + 1) : 0;   // 消すのは、この端末が中身を知っている版まで（まだ読んでいない新しい版は、ほかの端末が直したもの）
     for (const f of cloud.files.get(id)?.list || []) if (!f.del && cloud.seen.has(f.name)) top = Math.max(top, f.t);
     for (const n of [...cloud.seen.keys()]) if (n.startsWith(id + "__")) cloud.seen.delete(n);
     if (restored.delete(id)) saveRestored();
@@ -2238,6 +2238,13 @@ async function toTrash(s) {
 function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() => {}); }
 // 削除の印の時刻の下のほう（997で割ったあまり）に、どの版を見て消したかの目印を入れる（1秒以内のずれなので、順番は変わらない）。受け取った側が持っている版と合えば、その版を知ったうえでの削除だと分かる
 const delTag = (id, v) => hashOf(`${id}|${v}`) % 997;
+// 控えに残した記録が（ほかの端末で戻されて）また一覧に戻った：控えの中身が、全部この記録の本体か、iCloud で確かめた原本に入っていれば、控えはいらない。1つでも入っていなければ、控えを残す
+async function trashDone(s, live, mine) {
+  const x = trash.get(s.id).s, me = plain(s), at = new Set(live.map((f) => cloud.seen.get(f.name)?.hk));
+  for (const k of [x, ...(x.kept || [])]) { const g = withNote(plain(k), x), c = covers(me, g, mine); if (c !== "yes" && !(c === "keep" && at.has(heartKey(g)))) return; }
+  await dropTrash(s.id);
+  if (curView === "review" && reviewMode === "list") openHistory();
+}
 const knewIt = (t, id, v) => t % 997 === delTag(id, v);
 // 一度、読んで同じ中身だと確かめたファイル（番号 → { m：名前の時刻とファイルの変更の印, n：確かめた回数, at：最後に読んだ時刻 }）。変わっていなければ、開き直しても読み直さない。
 // ただし、変更の印だけでは「変わっていない」と言いきれないことがある（変更の時刻が秒までしか分からない・時刻が同じまま大きさも同じ中身に変わる）。そこで、
@@ -3006,7 +3013,7 @@ function settle(id, ask) {
       againWait = 30000;
       if (cloud.out.delete(id)) saveOut();
       if (restored.delete(id)) saveRestored();
-      setOk(id, at, cloud.seen.get(at.name)?.at || Date.now());
+      if (trash.has(id)) await trashDone(s, live, mine);
       const rm = new Set(list.filter((x) => x.name !== at.name && (x.del || x.t <= goneAt(id) || done.includes(x))));
       // 残す元データどうしで、新しいほうが古いほうの内容をすべて含んでいれば、古いほうはいらない（増え続けないように）
       const keep = live.filter((x) => x.name !== at.name && cloud.seen.get(x.name)?.keep && cloud.seen.get(x.name).s);
