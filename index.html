@@ -2775,8 +2775,9 @@ function setCells(s, list) {
 function mixOf(sure) { const m = []; for (const q of sure) { const r = q < 0 ? -1 : Math.floor(q / CELL), n = q < 0 ? 0 : q % CELL, z = m.length - 3; if (z >= 0 && m[z + 1] === r && m[z + 2] === n) m[z]++; else m.push(1, r, n); } return m; }
 const shaped = (s) => Array.isArray(s.t) && isObj(s.hr) && Object.values(s.hr).every((a) => Array.isArray(a) && a.length === s.t.length);
 // a と b をまとめた新しい記録 m を返す（a・b は変えない）。lossA・lossB：そちらにしかない内容を使わず、正しいかどうかも決められない → 元のデータを残す
+const alike = (a, b) => shaped(a) && shaped(b) && !a.memoOnly === !b.memoOnly && (!!a.memoOnly || a.start === b.start);   // 同じ練習の版（メモ・写真も心拍も、合わせられる）
 function mergeRec(a, b) {
-  if (!shaped(a) || !shaped(b) || !a.memoOnly !== !b.memoOnly || (!a.memoOnly && a.start !== b.start)) {   // 同じ番号の別の記録：混ぜずに、片方を選ぶ
+  if (!alike(a, b)) {   // 同じ番号の別の記録：混ぜずに、片方を選ぶ
     const w = (s) => [shaped(s) ? 1 : 0, s.memoOnly ? 0 : 1, hrRank(s), hrCount(s), sig(s)], x = w(a), y = w(b), i = x.findIndex((v, j) => v !== y[j]);
     const m = i < 0 || x[i] > y[i] ? a : b;
     return { m, lossA: m !== a, lossB: i >= 0 && m !== b };
@@ -2832,6 +2833,15 @@ function mergeRec(a, b) {
 function covers(s, g, mine) {
   const r = mergeRec(s, g);
   return sig(r.m) !== mine ? "no" : r.lossB ? "keep" : "yes";
+}
+// 残す元データどうしを比べる：q があれば、p はいらないか（p・q は、読んだファイルの控え cloud.seen）。
+// メモ・写真は、どれも本体に入っている（g.note）ので、心拍だけで比べる。端末ごとにメモや写真の印だけがちがう写しを、いくつも残さない。bare：心拍だけにした形の控え（くり返し作らない）
+function heartOnly(s) { const { lite, phs, ...x } = s; for (const k of [...NOTE, "re"]) delete x[k]; return setNote(x, 0); }
+function within(p, q, bare) {
+  if (p.sig === q.sig || (p.note && q.note && p.hk === q.hk)) return true;
+  if (!p.s || !q.s || !p.note !== !q.note) return false;
+  const only = (g) => { if (!g.note) return [g.s, g.sig]; if (!bare.has(g)) { const h = heartOnly(g.s); bare.set(g, [h, sig(h)]); } return bare.get(g); }, [b, mark] = only(q);
+  return covers(b, only(p)[0], mark) === "yes";
 }
 // 取り込み待ちの記録に、ほかの端末の新しいメモ・写真を入れる（書いている途中のときは入れず、確定するときに合わせる）。
 // 心拍はここでは入れない：iPhone 側の控えの実測が先。確定するときに合わせる（e.extra）
@@ -3128,7 +3138,7 @@ function settle(id, ask) {
       if (g && g.sig !== mine && !(g.keep && g.keep === (heart = heart || heartKey(me)))) {   // 残すと決めた元データも、手元の心拍が変わったら決め直す（使い回しだと分かって空欄になったマスに、入れられる値があるかもしれない）
         const c = g.s ? covers(me, g.s, mine) : "no";
         if (c === "no") cloud.seen.delete(x.name);   // まだ合わせていない・手元の心拍が減っていた：もう一度読んで足す
-        else g.keep = c === "keep" ? (heart = heart || heartKey(me)) : false;
+        else { g.keep = c === "keep" ? (heart = heart || heartKey(me)) : false; g.note = alike(me, g.s); }
       }
       const h = cloud.seen.get(x.name);
       if (!h) { hold = true; if (ask) cloudWant(x.name); else if (!reading()) cloudAgain(); continue; }
@@ -3175,8 +3185,8 @@ function settle(id, ask) {
       if (trash.has(id)) await trashDone(s, live, mine);
       const rm = new Set(list.filter((x) => x.name !== at.name && (x.del || x.t <= goneAt(id) || done.includes(x))));
       // 残す元データどうしで、新しいほうが古いほうの内容をすべて含んでいれば、古いほうはいらない（増え続けないように）
-      const keep = live.filter((x) => x.name !== at.name && cloud.seen.get(x.name)?.keep && cloud.seen.get(x.name).s);
-      for (const x of keep) for (const y of keep) { const p = cloud.seen.get(x.name), q = cloud.seen.get(y.name); if (y.t > x.t && y.up !== false && (p.sig === q.sig || covers(q.s, p.s, q.sig) === "yes")) rm.add(x); }
+      const keep = live.filter((x) => x.name !== at.name && cloud.seen.get(x.name)?.keep), bare = new Map();
+      for (const x of keep) for (const y of keep) if (!rm.has(x) && y.t > x.t && y.up !== false && within(cloud.seen.get(x.name), cloud.seen.get(y.name), bare)) rm.add(x);
       for (const x of rm) if (!x.del && cloud.mods.get(x.name) !== x.mod) rm.delete(x);   // 中身が変わった：読んで確かめるまで片づけない
       // 読んでから時間がたったファイル：名前も変更の印も同じまま、中身が変わっていることがある。片づける直前に読み直し、全部が手元に入っていると確かめてから片づける
       const old = [...rm].filter((x) => !x.del && x.t > goneAt(id) && Math.abs(Date.now() - (cloud.seen.get(x.name)?.at || 0)) > 5000);
@@ -3213,10 +3223,11 @@ async function sendKept(s, me, live, mine, hold) {
   const over = s.re > 0 && verOf(s) > s.re ? s.re : 0, near = hold ? 0 : isBack(s) ? Math.max(verOf(s) - 60000, over) : over, body = live.some((x) => x.name === fileOf(s) && x.up !== false && cloud.seen.get(x.name)?.sig === mine);
   let ok = true, room = true;
   for (const k of s.kept) {
-    const p = setNote(plain(k), noteOf(k)), g = sig(p);   // メモの時刻を決めておく：送る名前（時刻）が変わっても、同じ中身だと分かるように
-    if (covers(me, p, mine) === "yes") continue;   // あとから届いた確かな版で、食い違いがなくなった
+    const p = setNote(plain(k), noteOf(k)), g = sig(p), c = covers(me, p, mine);   // メモの時刻を決めておく：送る名前（時刻）が変わっても、同じ中身だと分かるように
+    if (c === "yes") continue;   // あとから届いた確かな版で、食い違いがなくなった
     left.push(k);
-    const same = live.filter((x) => cloud.seen.get(x.name)?.sig === g), at = same.find((x) => x.t > near);
+    // もう iCloud にあるか：同じ中身か、（メモ・写真は本体に全部入っていて）心拍が同じ元データ。メモだけがちがう写しを、端末の数だけ送らない
+    const h = c === "keep" && alike(me, p) ? heartKey(p) : 0, same = live.filter((x) => { const q = cloud.seen.get(x.name); return q && (q.sig === g || (h && q.keep && q.hk === h)); }), at = same.find((x) => x.t > near);
     if (at && at.up !== false) continue;
     ok = false;
     if (at || (same.length && !body)) continue;
