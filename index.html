@@ -1193,13 +1193,8 @@ async function finishPull(e, lost) {
     // 空欄は、iPhone 側の控えと照合できたときだけ「測っていない」と決まる（控えがなければ、ほかの版の値で埋めてよい）
     if (n.lost) { const q = 2 * CELL + hrCount(n), set = []; for (const k in n.hr) n.hr[k].forEach((v, i) => { set.push([k, i, v, v === null ? (lost ? 0 : q) : q]); }); setCells(n, set); setCells(n, doubt.map((h) => [h.k, n.t.lastIndexOf(h.off), null, 0])); }
     if (guess.length) setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0]));
-    // 待っている間に届いた、ほかの端末の版の心拍を合わせる（元のファイルは iCloud にあるまま。片づけは settle が確かめてから行う）
-    for (const x of e.extra || []) {
-      const mine = n, res = mergeRec(plain(n), x.s);
-      if (res.lossA) kept = addKept(kept, mine);
-      if (res.lossB) kept = addKept(kept, x.s);   // iCloud の版のほうを使わなかったときも同じ（cloudReceive と同じ決まり）
-      n = { ...res.m, updatedAt: verOf(mine) };
-    }
+    // 待っている間に届いた、ほかの端末の版の心拍を合わせる（この端末にも保存してある：e.extra。元のファイルの片づけは settle が確かめてから行う）
+    ({ n, kept } = joinExtra(n, kept, extraOf(e, r.id)));
     if (kept.length) n.kept = kept;
     const open1 = guess.filter((h) => n.hr[h.k]?.[n.t.lastIndexOf(h.off)] === h.v);
     if (open1.length || doubt.length) n.guess = [...open1, ...doubt];
@@ -1292,7 +1287,7 @@ function addPull(r, more) {
   }
   if (!Number.isFinite(r.pullTo)) return;
   const n = isObj(r.pull) ? r.pull : {};
-  pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, whole: n.whole === true, tail: Number(n.tail) || 0, recent: rowList(n.recent).filter(isObj), redo: rowList(n.redo).filter(Array.isArray), got: isObj(n.got) ? n.got : undefined, ...more });
+  pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, whole: n.whole === true, tail: Number(n.tail) || 0, recent: rowList(n.recent).filter(isObj), redo: rowList(n.redo).filter(Array.isArray), got: isObj(n.got) ? n.got : undefined, extra: rowList(n.extra).filter((x) => isObj(x) && typeof x.name === "string" && (!x.s || (isObj(x.s) && Array.isArray(x.s.t) && isObj(x.s.hr)))), ...more });
 }
 // 記録の途中の保存。停止したときの保存が、どこにもできなかったときのために、直前の行に使った心拍も同じ保存に入れておく（live：停止していない印）
 const recentOf = (r) => [...athletes.values()].flatMap((a) => (a.recent || []).filter((h) => h.r === r).map((h) => ({ k: a.key, off: h.off, at: h.at, t: h.t, link: h.link, v: h.v })));
@@ -1303,8 +1298,15 @@ const saveLive = (r) => db.put(NATIVE ? { ...r, live: { recent: recentOf(r), red
 function adoptLive(e, ev) {
   const r = e.r, gone = ev.known === false;
   if (gone && !(Number(ev.end) > 0) && !isObj(ev.cuts) && !ev.cutsLost) {
-    pulls.delete(r.id); delete r.live; delete r.pullTo;
-    serial(r.id, () => db.update(r.id, (cur) => { if (!cur || !cur.live) return null; delete cur.live; return cur; })).then(() => settle(r.id, true), () => {});
+    pulls.delete(r.id); delete r.live; delete r.pullTo; delete r.pull;
+    serial(r.id, () => db.update(r.id, (cur) => {   // 待っている間に届いていた、ほかの端末の版も、ここで合わせる
+      if (!cur || !cur.live) return null;
+      delete cur.live; delete cur.pull;
+      const list = extraOf(e, r.id); if (!list.length) return cur;
+      const { n, kept } = joinExtra(cur, cur.kept || [], list);
+      if (kept.length) n.kept = kept;
+      bump(n, nextVer(n)); become(r, n); return n;
+    })).then(() => settle(r.id, true), () => {});
     return false;
   }
   const t = (ev.samples || []).reduce((m, x) => Math.max(m, Number(x[0]) || 0), r.end);
@@ -2181,6 +2183,7 @@ const cloud = { on: false, state: "off", lastAt: 0, busy: false, again: null, ba
   files: new Map(),   // 記録の番号 → iCloud にあるファイル { best, list }
   seen: new Map(),    // 読んで、手元に取り込めたファイル → { sig：中身の印, mod：読んだ中身の変更の印（一覧と同じときだけ、確かめたことになる）, s：心拍（片づけてよいか確かめる間だけ持つ）, keep：食い違いを決められないので残す }
   sent: new Map(),    // 送った名前 → 時刻（続けて同じものを送らない）
+  later: new Set(),   // メモを書いている途中に新しい内容が届いた記録：書き終わったら画面に出す（catchUp）
   out: new Set() };   // 送ったが、iCloud に同じ中身があると読んで確かめるまで終わっていない記録の番号（アプリを閉じても残す）
 // 記録の番号の集まり・番号ごとの時刻を、覚え書きとして残す
 const addIds = (set, l) => { for (const id of Array.isArray(l) ? l : []) if (Number.isSafeInteger(id)) set.add(id); };
@@ -2216,7 +2219,7 @@ const carry = (n, cur) => { for (const k of ["back", "guess", "orig"]) if (cur &
 // s.re：バックアップから手動で戻した時刻。戻すことは、元の記録の時刻とは別の、新しい操作。これより前に出された削除では、本体も元データも消えてはいけない。
 // 　守る印（back）を外すのは、本体も元データも、この時刻より新しい位置に置いて確かめたあと（finish）。そのあとは、どの端末（前の版のアプリも）から見ても、戻すより前の削除より新しい
 // s.orig：食い違いで使わなかった元データ（心拍だけ）。iCloud にあると確かめたあとも、この端末に持っておく。前の版のアプリは、いちばん新しいファイルのほかを片づけてしまうので、なくなっていたら送り直す
-const withOrig = (s) => { const l = [...(s.kept || []), ...(s.orig || []).map((k) => withNote({ ...k }, s))]; return l.length ? { ...s, kept: l } : s; };   // バックアップ・控えに入れる形
+const withOrig = (s) => { const l = [...(s.kept || []), ...(s.orig || []).map((k) => withNote({ ...k }, s)), ...rowList(s.pull?.extra).filter((x) => x.s && verOf(x.s) > goneAt(s.id)).map((x) => x.s)]; return l.length ? { ...s, kept: l } : s; };   // バックアップ・控えに入れる形
 function addOrig(list, kept) {
   const out = [...(list || [])], have = new Set(out.map((k) => heartKey(k)));
   for (const k of kept || []) { const x = plain(k); for (const f of [...NOTE, "noteAt", "noteTag", "re"]) delete x[f]; x.updatedAt = verOf(k); if (!have.has(heartKey(x))) { have.add(heartKey(x)); out.push(x); } }
@@ -2304,10 +2307,10 @@ function writeMemo(s, text, t, before) {
   if (tag === old && tag === textTag(before) && !s.memoOnly) return;
   const up = upOf(s);
   for (const x of [old, ...(typeof before === "string" ? [textTag(before)] : [])]) if (x !== tag) up.set(x, Math.max(t, up.get(x) || 0));
+  const g = goneOf(s.memoGone, null, up); if (g) s.memoGone = g;
   s.memoUp = upList(up); s.memoAt = t; s.memoTag = tag; delete s.memoEst;
 }
 // 写真を足す・消す：1枚ごとに時刻を付ける（足した時刻は＋、消した時刻は−）。写真がないだけの版を「消した」と取り違えない
-  const g = goneOf(s.memoGone, null, up); if (g) s.memoGone = g;
 function photoEdit(s, change) {
   // 写真を直しても、文の時刻は進めない（まだ保存していない文があれば、書きかえる前の文の時刻を持っておく）
   const m = edits.get(s.id), text = m?.memo ? m.base : s.memo || "";
@@ -2321,8 +2324,9 @@ function photoEdit(s, change) {
   s.phLog = log;
 }
 // 画面 s で直したもの（m：どれを直したか）を、記録 n に入れる。直していないものは n のほうを使う（前に開いた画面の古い文で、新しい文を上書きしない）
-function applyEdit(n, s, m) {
-  const t = Math.max(Date.now(), noteOf(n) + 1, noteOf(s) + 1), x = { ...s };
+// after：ほかに合わせる版があれば、その時刻。人が直したものを、それより新しくする
+function applyEdit(n, s, m, after = 0) {
+  const t = Math.max(Date.now(), noteOf(n) + 1, noteOf(s) + 1, after + 1), x = { ...s };
   if (m?.memo) writeMemo(x, s.memo || "", t, m.base);
   const note = mergeNote(n, x);
   putNote(n, note);
@@ -2347,7 +2351,10 @@ function saveSession(s, m) {
     let out = null;
     if (e) {   // 取り込み待ち：待っているほうに書く
       out = e.r;
-      applyEdit(out, s, m); out.updatedAt = nextVer(out, true);
+      const got = extraOf(e, s.id);   // 書いている間に届いていた文・写真。いま書いた文を先に入れてから合わせる（out と s は同じもののことがある）
+      applyEdit(out, s, m, Math.max(0, ...got.map(noteOf)));
+      for (const x of got) { const note = mergeNote(out, x); setNote(putNote(out, note), note.noteAt); }
+      out.updatedAt = nextVer(out, true);
       await putPull(e);
     } else await db.update(s.id, (cur) => {
       let n = { ...s }, kept = s.kept || [];
@@ -2375,7 +2382,30 @@ function saveSession(s, m) {
   });
 }
 // 取り込み待ちの記録を保存する：待機情報も、心拍と同じ保存で書く
-const putPull = (e) => { e.r.pull = packPull(e); return db.put(e.r); };
+// 待っている間に iCloud から届いた、ほかの端末の版（e.extra）も、同じ保存に入れる：iCloud のファイルが消えても、アプリが閉じられても、確定するときに合わせられる
+const putPull = async (e) => { e.r.pull = { ...packPull(e), ...(e.extra && e.extra.length ? { extra: e.extra } : {}) }; const had = e.unsaved; await db.put(e.r); if (e.unsaved === had) e.unsaved = 0; };
+// 届いた版を、待っている記録に覚える。s がないもの：中身はほかの版にすべて入っているので、読んだこと（名前と変更の印）だけを覚えている。増えたら true
+function addExtra(e, name, mod, s) {
+  const had = (e.extra || []).filter((x) => !(x.name === name && !x.s)), g = sig(s);
+  if (had.some((x) => x.s && x.name === name && x.mod === mod && sig(x.s) === g)) return false;
+  const inside = had.some((x) => x.s && (sig(x.s) === g || covers(plain(x.s), s, sig(plain(x.s))) === "yes"));
+  if (!inside) for (const x of had) if (x.s && covers(s, x.s, g) === "yes") x.s = null;
+  e.extra = [...had.filter((x) => x.s || x.name !== name), { name, mod, s: inside ? null : s }];
+  const none = e.extra.filter((x) => !x.s); if (none.length > 50) e.extra = e.extra.filter((x) => x.s || none.indexOf(x) >= none.length - 50);
+  return true;
+}
+// 待っている記録に合わせる、ほかの端末の版（消す前の版は使わない）
+const extraOf = (e, id) => (e.extra || []).filter((x) => x.s && verOf(x.s) > goneAt(id)).map((x) => x.s);
+// 記録 n に、届いていた版の心拍とメモ・写真を合わせる。使わなかった版は kept に足す
+function joinExtra(n, kept, list) {
+  for (const s of list) {
+    const mine = n, res = mergeRec(plain(n), s);
+    if (res.lossA) kept = addKept(kept, mine);
+    if (res.lossB) kept = addKept(kept, s);   // iCloud の版のほうを使わなかったときも同じ（cloudReceive と同じ決まり）
+    n = carry({ ...res.m, updatedAt: verOf(mine) }, mine);
+  }
+  return { n, kept };
+}
 // 食い違いで使わなかった版を、記録の中に元データとして持っておく（記録と同じ保存で書くので、片方だけ残ることがない）。
 // iCloud に別のファイルとして送り、読んで確かめられたら外す（settle）
 function addKept(list, s) {
@@ -2452,11 +2482,14 @@ async function retryEdits() {
       try { if (!(await saveSession(m.fail, m))) continue; } catch { continue; }
       if (!editDone(id, m)) continue;
       say(id, "保存しました ✓");
-      if (cloud.later) { cloud.later = false; cloudStart(); }
+      catchUp();
     }
   } finally { retrying = false; }
 }
 setInterval(retryEdits, 5000);
+// 待っている記録に届いた版を、まだ端末に保存できていない：保存できるまでやり直す
+const keepExtra = (e) => serial(e.r.id, () => (pulls.get(e.r.id) === e && e.unsaved ? putPull(e) : null)).catch(() => {});
+setInterval(() => { for (const e of pulls.values()) if (e.unsaved) keepExtra(e); }, 5000);
 // 前回、保存できないまま閉じられたメモ・写真を、もう一度保存する。
 // メモが直す前のまま（心拍だけが新しくなった）なら、そのまま入れる。ほかで直されていて、どちらを残すか決められないときは、両方の文を残す
 async function loadDrafts() {
@@ -2503,6 +2536,19 @@ function showNew(s) {
     else reviewMode = "list";   // 別のタブを見ているときは、次に「きろく」を開いたときに読み直す
   } else if (reviewMode === "list" && curView === "review") openHistory();
 }
+// 書いている間に届いて、保存だけしてあったもの：書き終わったら画面に出す。まだ書いていれば、書き終わるまで待つ
+async function catchUp() {
+  for (const id of [...cloud.later]) {
+    if (memoBusy(id)) continue;
+    cloud.later.delete(id);
+    const e = pulls.get(id);
+    try {
+      if (e) await serial(id, async () => { let c = false; if (pulls.get(id) === e) for (const s of extraOf(e, id)) c = takeRemote(e.r, s) || c; if (c) await putPull(e); });
+      const s = e ? e.r : await db.get(id);
+      if (s && !s.gone) showNew(s);
+    } catch { cloud.later.add(id); cloudAgain(); }
+  }
+}
 const viewOf = (id) => (memoView && memoView.id === id && reviewMode === "session" && openSid === id ? memoView : null);
 const memoBusy = (id) => edits.has(id) || (reviewMode === "session" && openSid === id && !!document.activeElement && document.activeElement.id === "memoText");
 // ---- 同じ記録の2つの版を1つにまとめる ----
@@ -2539,6 +2585,19 @@ const logKey = (s) => JSON.stringify(Object.entries(photoLog(s)).sort((x, y) => 
 const UP_MAX = 100;
 const upOf = (s) => new Map((Array.isArray(s.memoUp) ? s.memoUp : []).map((x) => (Array.isArray(x) ? x : [x, 0])));   // 文の印 → 書きかえた時刻（時刻が残っていなければ 0）
 const upList = (m) => [...m].sort((p, q) => q[1] - p[1] || p[0] - q[0]).slice(0, UP_MAX);
+// memoGone：書きかえた・消した文が100個（UP_MAX）をこえたとき、全部の文の印を、決まった大きさ（2KB）の点の集まりに重ねて覚えておく（1つの文につき6つの点）。何回直しても、大きさは変わらない。
+// 点が全部そろっていれば「前に書きかえた・消した文」とみなす。まれに（1000個で0.1%未満、3000個で1割ほど）初めて見る文もそう見えるので、これだけで文を捨てることはしない：
+// 直した時刻が確かでない文（前の版のアプリから来た文）を本文に選ばないことにだけ使い、文は控え（memoOld）に残す
+const GONE_BYTES = 2048, goneBits = (tag) => { const n = GONE_BYTES * 8, a = tag % n, b = Math.floor(tag / n) % n | 1; return [0, 1, 2, 3, 4, 5].map((i) => (a + i * b) % n); };
+const goneRead = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
+const goneHas = (bytes, tag) => goneBits(tag).every((i) => bytes[i >> 3] & (1 << (i & 7)));
+function goneOf(x, y, up) {   // x・y：重ねる印（なければ undefined）。up：いま分かっている、書きかえた文の印。まだいらなければ undefined
+  if (!x && !y && up.size <= UP_MAX) return;
+  const out = new Uint8Array(GONE_BYTES);
+  for (const g of [x, y]) if (g) goneRead(g).forEach((v, i) => { out[i] |= v; });
+  for (const tag of up.keys()) for (const i of goneBits(tag)) out[i >> 3] |= 1 << (i & 7);
+  return btoa(String.fromCharCode(...out));
+}
 const oldOf = (s) => (Array.isArray(s.memoOld) ? s.memoOld : []);
 // 書きかえる前の文の記録（memoUp）も中身のうち：文と時刻が同じでも、これがない版だけが残ると、あとから届いた「書きかえる前の文」を見分けられない
 const noteSig = (s) => JSON.stringify([s.memoOnly ? [s.start, s.end] : 0, s.memo || "", memoOf(s), memoSure(s) ? 1 : 0, upList(upOf(s)), oldOf(s), logKey(s), ...(s.memoGone ? [s.memoGone] : [])]);
@@ -2555,6 +2614,7 @@ const lite = (s) => { const { photos, noteTag, ...x } = s; return { ...x, noteAt
 // 文：両方の版にある文（本文と、使わなかった文の控え memoOld）をすべて候補にして、その中から毎回選び直す。
 // ・同じ文が両方にあれば、文を直した時刻が確かなほう（memoEst でないほう）の時刻を使う。前の版で写真を足した時刻を、文の時刻に繰り上げない
 // ・書きかえる前の文だと分かるもの（memoUp にある）は候補から外す。時刻が確かなら、書きかえたあとに書き直された同じ文は残す
+// ・書きかえた文が多すぎて memoUp に残っていないもの（memoGone にある）は、直した時刻が確かでなければ、本文にはせず、控えに残す
 // ・残りのうち、いちばん新しい文を本文にする。別々の端末で書かれて使わなかった文は、記録の中（memoOld）に残す
 // 写真：1枚ずつ、足した・消したの新しいほう
 function mergeNote(a, b) {
@@ -2572,6 +2632,7 @@ function mergeNote(a, b) {
   const m = { memo, noteAt: Math.max(noteOf(a), noteOf(b)), win: w < 0 ? b : a };
   if (!best.est || best.at !== m.noteAt) { m.memoAt = best.at; m.memoTag = best.tag; if (best.est) m.memoEst = true; }
   if (up.size) m.memoUp = upList(up);
+  if (g) m.memoGone = g;
   // 文を消した版（空の文）も、あとで選び直すことがある間は候補として残す（いまの本文の時刻が確かになって、前に戻ったときなど）。どの順番で届いても同じ結果になる
   const rest = list.filter((p) => p !== best && (p.text.trim() || !p.est || !list.some((q) => !q.est && q.at > p.at)));
   const left = rest.sort((p, q) => q.at - p.at || (p.text < q.text ? -1 : 1)).slice(0, 20).map((p) => (p.est ? [p.at, p.text, 1] : [p.at, p.text]));
@@ -2585,19 +2646,6 @@ function mergeNote(a, b) {
   if (ids.every((k) => src.has(k))) { m.photos = ids.map((k) => src.get(k)); if (logKey({ lite: true, phs: ids, phLog: log }) !== logKey({ lite: true, phs: ids })) m.phLog = log; }
   else { m.lite = true; m.phs = ids; m.phLog = log; }
   return m;
-}
-// memoGone：書きかえた・消した文が100個（UP_MAX）をこえたとき、全部の文の印を、決まった大きさ（2KB）の点の集まりに重ねて覚えておく（1つの文につき6つの点）。何回直しても、大きさは変わらない。
-// 点が全部そろっていれば「前に書きかえた・消した文」とみなす。まれに（1000個で0.1%未満、3000個で1割ほど）初めて見る文もそう見えるので、これだけで文を捨てることはしない：
-// 直した時刻が確かでない文（前の版のアプリから来た文）を本文に選ばないことにだけ使い、文は控え（memoOld）に残す
-const GONE_BYTES = 2048, goneBits = (tag) => { const n = GONE_BYTES * 8, a = tag % n, b = Math.floor(tag / n) % n | 1; return [0, 1, 2, 3, 4, 5].map((i) => (a + i * b) % n); };
-const goneRead = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
-const goneHas = (bytes, tag) => goneBits(tag).every((i) => bytes[i >> 3] & (1 << (i & 7)));
-function goneOf(x, y, up) {   // x・y：重ねる印（なければ undefined）。up：いま分かっている、書きかえた文の印。まだいらなければ undefined
-  if (!x && !y && up.size <= UP_MAX) return;
-  const out = new Uint8Array(GONE_BYTES);
-  for (const g of [x, y]) if (g) goneRead(g).forEach((v, i) => { out[i] |= v; });
-  for (const tag of up.keys()) for (const i of goneBits(tag)) out[i >> 3] |= 1 << (i & 7);
-  return btoa(String.fromCharCode(...out));
 }
 const CELL = 1e9;   // 1マスの確かさ：確かさ × CELL ＋ 値の数。マス自体がなければ -1
 function sureOf(s, k, base) {
@@ -2615,7 +2663,6 @@ const cutOf = (s) => (isObj(s.cut) ? s.cut : {});
 const isCut = (s, k, off, v) => (cutOf(s)[k] || []).some((x) => x[0] === off && x[1] === v);
 const byPair = (p, q) => p[0] - q[0] || p[1] - q[1], CUT_MAX = 2000;   // 選手1人ぶんの上限。並べてから切るので、どの順番で足しても同じ
 // 印には2とおりある。
-// ・書きかえた文が多すぎて memoUp に残っていないもの（memoGone にある）は、直した時刻が確かでなければ、本文にはせず、控えに残す
 // ・照合ずみ：iPhone 側の控えの行と照合した記録（一部の心拍なしでない）で付けた。その秒に、同じ値の実測はない
 // ・照合できていない：「一部の心拍なし」の記録で付けた。その秒に、あとから同じ値を実際に測っていたかもしれない（つなぎ直したあとの、たまたま同じ心拍数）。
 //   この印だけでは、ほかの版の値を「誤り」と決めない：空欄にはするが、その値のある版は、元のデータとして残す（mergeRec の loose）
@@ -2632,7 +2679,6 @@ const cutKey = (s) => Object.keys(cutOf(s)).sort().map((k) => [k, [...s.cut[k]].
 function setCells(s, list) {
   const was = baseOf(s), sure = {}, mix = {};
   for (const k in s.hr) sure[k] = sureOf(s, k, was);
-  if (g) m.memoGone = g;
   for (const [k, i, v, q] of list) if (sure[k] && i >= 0) { s.hr[k][i] = v; sure[k][i] = q; }
   const now = baseOf(s);
   for (const k in sure) { const q = sure[k].map((x) => (x === was ? now : x)); if (q.some((x) => x !== now)) mix[k] = mixOf(q); }
@@ -2855,6 +2901,7 @@ async function cloudMerge(items) {
         continue;
       }
       const e = pulls.get(id);
+      if (e && e.unsaved) await keepExtra(e);
       if (e) { for (const f of list) if (!f.del && f.t > goneAt(id) && !(e.extra || []).some((x) => x.name === f.name && x.mod === f.mod)) cloudWant(f.name); continue; }   // 取り込み待ち：読むだけ。合わせるのは確定するとき
       // ふつうは、手元と同じ名前のファイルが1つだけある。一度読んで同じ中身だと確かめてあれば（cloud.ok）、読み直さない
       if (s && list.length === 1 && b.name === fileOf(s) && !(s.kept && s.kept.length)) {
@@ -3032,12 +3079,14 @@ async function cloudReceive(name, json, at) {
     if (cur && NATIVE) addPull(cur);
     const e = pulls.get(id);
     if (e) {   // 取り込み待ち：心拍は、iPhone 側の控えの実測を入れて確定するときに合わせる。それまでは取り込んだことにしない（元のファイルも消さない）
-      cur = e.r; e.extra = e.extra || [];
-      if (!e.extra.some((x) => x.name === name && x.mod === at.mod && sig(x.s) === sig(s))) e.extra.push({ name, s, mod: at.mod });
-      used = true;
-      if (memoBusy(id)) return;   // 書いている途中：確定するときに合わせる
-      if (!takeRemote(cur, s)) return;
+      // 届いたら、すぐに端末にも保存する。保存できなければ、覚えたまま、次の確認でもう一度保存する
+      cur = e.r; used = true;
+      const more = addExtra(e, name, at.mod, s), busy = memoBusy(id), noted = !busy && takeRemote(cur, s);   // 書いている途中：メモは、書き終わってから合わせる
+      if (busy) cloud.later.add(id);
+      if (more) e.unsaved = Date.now();
+      if (!more && !noted) return;
       await putPull(e);
+      if (!noted) return;
     } else if (!cur) { await db.put(setNote(s, noteOf(s))); removed.delete(id); see({ sig: sig(s), s: null }); }
     else if (verOf(cur) <= goneAt(id) && !isBack(cur)) {
       // 手元は消す前の版、届いたのは消したあとに戻した・直した版：保存できてから、丸ごと置きかわる（保存できなければ、手元の版が残る）。
@@ -3047,12 +3096,10 @@ async function cloudReceive(name, json, at) {
       await db.put(setNote(s, noteOf(s))); see({ sig: sig(s), s: null });
       if (cloud.out.delete(id)) saveOut();
     } else {
-      const p = plain(cur); let res = mergeRec(p, s);
-      const later = memoBusy(id) && (noteSig(res.m) !== noteSig(p));
-      if (later) {   // 開いている記録のメモを書いている途中：心拍だけ先に合わせ、メモは書き終わってからもう一度読んで入れる
-        cloud.later = true;
-        res = mergeRec(p, withNote({ ...s }, p));
-      }
+      // 開いている記録のメモを書いている途中でも、保存してある記録には、届いた文・写真・消した印をすぐに合わせて残す（iCloud のファイルは、書き終わる前に消えることがある）。
+      // 画面の文はそのまま。書いた文は、保存するときに、書き始める前の文をもとにして合わせる（applyEdit）。書かずに離れたら、新しい内容を画面に出す（catchUp）
+      const p = plain(cur), res = mergeRec(p, s);
+      if (memoBusy(id)) cloud.later.add(id);
       const g = sig(res.m), same = g === sig(p), got = g === sig(s);
       const was = noteOf(cur), n = !same ? carry({ ...res.m }, cur) : noteOf(res.m) > was ? setNote(holdMemo({ ...cur }, was), noteOf(res.m)) : setNote({ ...cur }, was);
       const v = got && s.updatedAt >= verOf(cur) ? s.updatedAt : same ? verOf(cur) : nextVer(n);
@@ -3066,7 +3113,7 @@ async function cloudReceive(name, json, at) {
       if (s.re > (n.re || 0)) n.re = s.re;
       // 手元の中身が変わらなくても、元データを残すことにしたときは保存する（保存を省くと、使わなかった版がどこにも残らない）
       if (!same || v !== verOf(cur) || noteOf(n) !== noteOf(cur) || kept.length !== (cur.kept || []).length || n.re !== cur.re) await db.put(n);
-      if (!later) see({ sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
+      see({ sig: sig(s), s: got ? null : lite(s) });   // 手元と同じ中身なら、印だけでよい
       if (same) return;
       s = n;
     }
@@ -3337,7 +3384,7 @@ function bindMemo(s) {
   ta.oninput = () => { if (!markEdit(s, { memo: true })) return; s.memo = ta.value; mark("…"); clearTimeout(timer); timer = setTimeout(save, 700); };
   ta.onblur = async () => {
     if (timer) await save();
-    if (cloud.later) { cloud.later = false; cloudStart(); }   // 書いている間に届いた分を、もう一度取りに行く
+    setTimeout(catchUp, 300);   // 書いている間に届いた分を、画面に出す（すぐ作り直すと、離れるときに押したボタンが効かない）
   };
   const dt = $("memoDate");
   if (dt) dt.onchange = () => {
@@ -3475,6 +3522,7 @@ function sanitizeSession(x, notes) {
   if (Number.isSafeInteger(x.noteTag)) out.noteTag = x.noteTag;
   if (Number.isSafeInteger(x.memoAt) && x.memoAt > 0 && Number.isSafeInteger(x.memoTag)) { out.memoAt = x.memoAt; out.memoTag = x.memoTag; if (x.memoEst === true) out.memoEst = true; }   // 文だけを最後に直した時刻
   if (Array.isArray(x.memoUp)) { const up = x.memoUp.filter((u) => Number.isSafeInteger(u) || (Array.isArray(u) && u.length === 2 && u.every((n) => Number.isSafeInteger(n) && n >= 0))).slice(0, UP_MAX); if (up.length) out.memoUp = up; }   // 書きかえる前の文の印
+  if (typeof x.memoGone === "string" && x.memoGone.length === Math.ceil(GONE_BYTES / 3) * 4 && /^[A-Za-z0-9+/]+=*$/.test(x.memoGone)) { try { if (goneRead(x.memoGone).length === GONE_BYTES) out.memoGone = x.memoGone; } catch {} }   // 100個をこえた分の印
   if (Array.isArray(x.memoOld)) { const old = x.memoOld.filter((o) => Array.isArray(o) && Number.isSafeInteger(o[0]) && typeof o[1] === "string" && o[1].length <= BK_LIMIT.memo).slice(0, 20).map((o) => (o[2] ? [o[0], o[1], 1] : [o[0], o[1]])); if (old.length) out.memoOld = old; }   // 別の端末で書かれて、使わなかった文
   if (isObj(x.phLog)) { const e = Object.entries(x.phLog).filter(([k, t]) => /^[0-9a-z]{1,16}(#\d{1,4})?$/.test(k) && Number.isSafeInteger(t) && t !== 0).slice(0, 5000); if (e.length) out.phLog = Object.fromEntries(e); }   // 写真を足した・消した時刻
   if (x.memo !== undefined && x.memo !== null) {
@@ -3522,7 +3570,6 @@ function sanitizeSession(x, notes) {
     keys.forEach((k, j) => {
       out.hr[k] = order.map((i) => cols[j][i]);
       const p = isObj(people[k]) ? people[k] : {};
-  if (typeof x.memoGone === "string" && x.memoGone.length === Math.ceil(GONE_BYTES / 3) * 4 && /^[A-Za-z0-9+/]+=*$/.test(x.memoGone)) { try { if (goneRead(x.memoGone).length === GONE_BYTES) out.memoGone = x.memoGone; } catch {} }   // 100個をこえた分の印
       const name = typeof p.name === "string" ? p.name : "";
       if (name.length > BK_LIMIT.name) bkFail("選手の名前が長すぎます");
       const maxHr = Number(p.maxHr);

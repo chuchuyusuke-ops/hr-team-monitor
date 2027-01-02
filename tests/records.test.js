@@ -1383,7 +1383,7 @@ test("【11-R8】対照：原本のある記録が20件あっても、落ち着�
 // 停止のあと、iPhone 側の返事を待っている間に、別の端末の版（選手C [130,131,132] とメモ）が届き、そのあと iCloud から消える
 async function u9(b, u, o = {}) {
   const p = await v2(b, u, { real: [[8800, 155]], ...o }); await p.evaluate(() => { localStorage.setItem("hrTeamMonitor.cloud.v1", "on"); }); await reload(p, { hold: true, strict: true }); await run(p, 300); const s = (await db(p))[0]; yes(s.pullTo, "取り込み待ち（試験の前提）");
-  const { pullTo, pull, ...x } = s, c = { ...x, hr: { ...x.hr, "ble:C": [130, 131, 132, ...Array(7).fill(null)] }, people: { ...x.people, "ble:C": { name: "ひなた", maxHr: 190, chara: "" } }, memo: "別の端末の文", updatedAt: s.updatedAt + 3000, ...o.other }; p.c = c; await p.evaluate((s) => file(s), c); await sync(p, o.n ?? 3); return p;
+  const { pullTo, pull, ...x } = s, c = { ...x, hr: { ...x.hr, "ble:A": [...x.hr["ble:A"].slice(0, 9), null], "ble:C": [130, 131, 132, ...Array(7).fill(null)] }, people: { ...x.people, "ble:C": { name: "ひなた", maxHr: 190, chara: "" } }, memo: "別の端末の文", updatedAt: s.updatedAt + 3000, ...o.other }; p.c = c; await p.evaluate((s) => file(s), c); await sync(p, o.n ?? 3); return p;
 }
 const fin9 = async (p, more = {}) => { await reload(p, { hold: false, strict: true, ...more }); await wait(p, 15000); }, is9 = (s) => { eq(col(s, "C"), [130, 131, 132, ...Array(7).fill(null)], "選手C"); eq([col(s)[9], col(s, "B")[9], s.memo], [155, 128, "別の端末の文"], "A・B の9秒とメモ"); yes(!s.pullTo && !s.pull, "確定していない"); };
 for (const re of [0, 1, 2]) test(`【11-R9】待っている間に届いた版が iCloud から消え、${re ? `${re}回再起動してから` : "そのまま"}確定する → 選手Cの [130,131,132] とメモが残り、iCloud にも入る`, async (b, u) => {
