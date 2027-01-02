@@ -2165,6 +2165,8 @@ const side = (() => {
   return { get: (key) => tx("readonly", (st) => st.get(key)), put: (key, value) => tx("readwrite", (st) => st.put({ key, value })), del: (key) => tx("readwrite", (st) => st.delete(key)), all: () => tx("readonly", (st) => st.getAll()) };
 })();
 const inSide = new Set();   // いま別の保存先にもある覚え書き
+// 別の保存先が、返事をしないまま止まっていても、同期は止めない：20秒待っても終わらなければ、失敗として先へ進む
+const soon = (p) => Promise.race([p, new Promise((ok, no) => setTimeout(() => no(new Error("timeout")), 20000))]);
 // 残せたら true（どちらにも書けなければ false。呼び出し側は、残っていないものとして扱う）
 async function keepNote(key, text) {
   try { localStorage.setItem(key, text); }
@@ -2237,9 +2239,9 @@ const TRASH = "trash:", trash = new Map();   // 記録の番号 → { at：残�
 async function toTrash(s) {
   const key = TRASH + s.id, x = { at: Date.now(), s: strip(withOrig(s)) };
   try {
-    const old = trash.get(s.id) || (await side.get(key))?.value;   // 起動してすぐは、前の控えをまだ読み終えていないことがある：保存先も見る
+    const old = trash.get(s.id) || (await soon(side.get(key)))?.value;   // 起動してすぐは、前の控えをまだ読み終えていないことがある：保存先も見る
     if (isObj(old?.s)) { const { n, kept } = joinExtra(x.s, x.s.kept || [], trashList(old.s)); x.s = kept.length ? { ...n, kept } : n; }   // 前の控えがまだ残っている：上書きせず、1つに合わせる
-    await side.put(key, x);
+    await soon(side.put(key, x));
   } catch { return false; }
   trash.set(s.id, x);
   for (const [id] of [...trash].sort((p, q) => q[1].at - p[1].at).slice(20)) dropTrash(id);
@@ -2251,7 +2253,7 @@ function dropTrash(id) { trash.delete(id); return side.del(TRASH + id).catch(() 
 async function trashDone(s, live, mine) {
   const x = trash.get(s.id).s, me = plain(s), at = new Set(live.map((f) => cloud.seen.get(f.name)?.hk));
   for (const k of [x, ...(x.kept || [])]) { const g = withNote(plain(k), x), c = covers(me, g, mine); if (c !== "yes" && !(c === "keep" && at.has(heartKey(g)))) return; }
-  await dropTrash(s.id);
+  dropTrash(s.id);
   if (curView === "review" && reviewMode === "list") openHistory();
 }
 // 削除の印の時刻の下のほう（997で割ったあまり）に、どの版を見て消したかの目印を入れる（1秒以内のずれなので、順番は変わらない）。受け取った側が持っている版と合えば、その版を知ったうえでの削除だと分かる
@@ -2554,6 +2556,7 @@ Object.assign(joinSide, {
 const sideReady = side.all().then((list) => {
   for (const { key, value } of list) { if (key.startsWith(TRASH)) { if (NATIVE && isObj(value?.s)) trash.set(Number(key.slice(TRASH.length)), value); continue; } inSide.add(key); const f = joinSide[key]; try { if (key.startsWith("draft:")) sideDrafts[key.slice(6)] = value; else if (f && NATIVE) f(parsed(value)); } catch (e) { console.warn("side", key, e); } }
 }).catch(() => {});
+const sideSoon = soon(sideReady).catch(() => {});
 let memoView = null;   // いま開いているメモ欄 { id, s：その画面の記録, refresh, draw, save, warn }
 // 開いている記録に、保存できた新しい内容を出す（書いている途中なら、書き終わるまで作り直さない）
 function showNew(s) {
@@ -2935,7 +2938,7 @@ async function cloudMerge(items) {
   cloud.busy = true;
   let changed = false;
   try {
-    await sideReady;   // 別の保存先にある覚え書き（消した記録・メモの下書きなど）を読み終えてから始める
+    await sideSoon;   // 別の保存先にある覚え書き（消した記録・メモの下書きなど）を読み終えてから始める
     const best = new Map(), names = new Map(), mods = new Map(), check = [], aged = [], daily = Math.abs(Date.now() - agedAt) > 864e5;   // 起動して最初の一覧と、開いたままなら1日に1回
     for (const it of items) {
       if (!isObj(it) || !/^\d{1,16}$/.test(it.id) || !/^\d{1,16}$/.test(it.t) || typeof it.name !== "string") continue;
