@@ -3429,10 +3429,29 @@ async function openHistory() {
 // ほかの端末の削除で消えたが、わざわざ戻した記録だったので残しておいた控え。あるときだけ、一覧の上に知らせを出す
 const trashNote = () => (!trash.size ? "" : `<div class="memoWarn"><span>戻した記録が、ほかの端末の削除で消えました。控えが${trash.size}件残っています（${[...trash.values()].slice(0, 3).map((x) => fmtDate(x.s.start)).join("、")}${trash.size > 3 ? " ほか" : ""}）</span> <button type="button" id="trashBack">元に戻す</button> <button type="button" id="trashDel">控えを消す</button></div>`);
 async function trashRestore() {
-  const l = [...trash.values()].map((x) => x.s);
-  await importBackup(new Blob([JSON.stringify({ app: "hr-team-monitor", version: 1, sessions: l })]));
-  const have = new Set(await db.keys().catch(() => [])); for (const s of l) if (have.has(s.id)) await dropTrash(s.id);
+  const first = { ok: 0, bad: [] }, rest = [];
+  for (const { s } of [...trash.values()]) {
+    try { if (await trashJoin(s)) { first.ok++; await dropTrash(s.id); } else rest.push(s); }
+    catch (e) { first.bad.push(`${fmtDate(s.start)}：保存できませんでした（${(e && e.name) || "エラー"}）`); }
+  }
+  const res = await importBackup(new Blob([JSON.stringify({ app: "hr-team-monitor", version: 1, sessions: rest })]), first);
+  for (const id of res.ids) await dropTrash(id);   // 本当に戻せたものだけ、控えを片づける
   openHistory();
+}
+// 同じ記録が、もう一覧にある（ほかの端末で直した版に入れかわった）：控えの心拍・文・写真を、その記録に合わせる。使わなかったほうは、元データとして残す。
+// これも手動で戻す操作なので、戻した時刻を新しくする。false：一覧にない・まだ取り込み待ち（呼んだ側が、ふつうの復元をためす。できなければ控えが残る）
+async function trashJoin(x) {
+  let out = null;
+  await serial(x.id, async () => {
+    const cur = pulls.has(x.id) || (recording && recording.id === x.id) ? null : await db.get(x.id);
+    if (!cur) return;
+    const { kept: l, ...body } = x, { n, kept } = joinExtra(cur, cur.kept || [], [body, ...(l || []).map((k) => withNote(plain(k), x))]);
+    if (kept.length) n.kept = kept;
+    n.re = Math.max(Date.now(), goneAt(x.id) + 1, cur.re || 0); n.updatedAt = Math.max(nextVer(n, true), n.re + kept.length + 1);
+    await db.put(n); out = n;
+  });
+  if (out) cloudSend(out);
+  return !!out;
 }
 async function trashClear() {
   if (!confirm(`消えた記録の控え${trash.size}件を、この端末から消しますか？（元に戻せなくなります）`)) return;
@@ -3718,8 +3737,8 @@ function sanitizeSession(x, notes) {
 
 // 読み込み（メモリ：ファイル1つ分の文字と、その中身を同時に持つ。
 // 処理した記録はすぐ手放して、写真の多いバックアップでも使う量がふくらみ続けないようにする）
-async function importBackup(file) {
-  const res = { ok: 0, dup: 0, bad: [], fixed: [], error: "" };
+async function importBackup(file, first) {
+  const res = { ok: 0, dup: 0, bad: [], fixed: [], error: "", ids: [], ...first };
   try {
     if (file.size > BK_MAX_BYTES) bkFail(`ファイルが大きすぎます（${Math.round(file.size / 1048576)}MB・上限400MB）`);
     let data;
@@ -3750,12 +3769,13 @@ async function importBackup(file) {
       have.add(s.id);
       if (dup) { res.dup++; continue; }
       removed.delete(s.id);
-      res.ok++;
+      res.ok++; res.ids.push(s.id);
       if (notes.length) res.fixed.push(`${label}：${[...new Set(notes)].join("、")}`);
     }
   } catch (e) { res.error = e instanceof BkError ? e.message : "読み込めませんでした（" + ((e && e.message) || e) + "）"; }
   showRestoreResult(res);
   if (res.ok) { openHistory(); cloudStart(); }
+  return res;
 }
 
 // 復元の結果は、きろく画面の上にダイアログで出す（文字は textContent で入れる）
