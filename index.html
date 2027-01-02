@@ -1241,9 +1241,19 @@ function removeSession(id, known, tellCloud) {
     if (unread.has(id)) await readPull(id);   // 起動してすぐ：停止した時刻などの覚え書きを、まだ読みこんでいない。控えに入れられるように、先に読む
     const e = pulls.get(id);
     const cur = e ? e.r : known || tellCloud ? await db.get(id) : null;
+    const had = trash.get(id);
     if (known && !(await known(cur))) return false;
     if (e) { e.gone = true; notePulls(); }
-    try { await db.del(id); }
+    try {
+      await db.del(id);
+      // ほかの端末の削除で消している間に、この端末でメモや写真を直しはじめた：いっしょに消さず、記録を元に戻す（書き終わって保存すると、消したあとで直した記録になる）
+      if (known && unsaved(id)) {
+        const t = trash.get(id), mine = t && t !== had && !t.more;   // mine：いま残した控え（前の控えは入っていない）。もういらない。取り込み待ちなら、控えに入れた iPhone 側の返事も使うので、確定するまで残す
+        if (e) { if (mine) e.bin = 1; e.unsaved = Date.now(); await putPull(e); } else { await db.put(cur); if (mine) dropTrash(id, false); }
+        if (e) { e.gone = false; notePulls(); if (t && t.ev) backfill({ ...t.ev, since: e.r.start }); }
+        return false;
+      }
+    }
     catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
     const keep = trash.has(id) && waits(trash.get(id).s);   // 取り込み待ちの控えを残した：iPhone 側の控えも、その控えを片づけるまで残す
     const e1 = pulls.get(id);   // 起動してすぐは、消している間に、取り込み待ちの記録として読みこまれることがある（scanPulls）
@@ -2285,7 +2295,7 @@ async function toTrash(s) {
   if (old1 && !(x.at - old1[1].at > 30 * 864e5)) return false;
   try {
     const old = trash.get(s.id) || (await soon(side.get(key)))?.value;   // 起動してすぐは、前の控えをまだ読み終えていないことがある：保存先も見る
-    if (isObj(old?.s)) joinTrash(x, old);
+    if (isObj(old?.s)) { joinTrash(x, old); x.more = 1; }   // more：前の控えも入っている
     await soon(side.put(key, x));
   } catch { return false; }
   trash.set(s.id, x);
