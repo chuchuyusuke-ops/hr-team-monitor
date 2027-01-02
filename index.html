@@ -1189,7 +1189,7 @@ async function finishPull(e, lost) {
     let n = setNote({ ...r }, noteOf(r)), kept = r.kept || [];
     delete n.pullTo; delete n.pull; delete n.live;
     const doubt = (e.redo || []).filter((x) => x[6] === 1 && isBlank(r, x[0], x[1])).map(([k, off, v, at, t, link]) => ({ k, off, at, t, link, v, blank: 1 }));   // 使い回しかどうか決められず、空欄にした行。値は控えておく
-    n.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
+    n.stopped = n.fin = e.to;   // 確定した印。心拍と同じ保存で書く。fin：この端末で取り込みを終えた印（ほかの版と合わさると stopped が消えることがあるので、別に持つ）
     if ((lost && unsolved(e)) || doubt.length) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
     // 切れる前の値の使い回しか、まだ確かめられない行（その秒に測った値なら、使い回しではない）：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
     const guess = (e.recent || []).filter((h) => !h.ok && !isBlank(n, h.k, h.off) && secOf(n, h.t) !== h.off).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
@@ -1238,6 +1238,7 @@ function become(r, n) {
 // 記録を消す。消せたときだけ、iPhone 側の控えを片づけて iCloud にも伝える。消せなければ、取り込み待ちも控えもそのまま残す
 function removeSession(id, known, tellCloud) {
   return serial(id, async () => {
+    if (unread.has(id)) await readPull(id);   // 起動してすぐ：停止した時刻などの覚え書きを、まだ読みこんでいない。控えに入れられるように、先に読む
     const e = pulls.get(id);
     const cur = e ? e.r : known || tellCloud ? await db.get(id) : null;
     if (known && !(await known(cur))) return false;
@@ -1291,11 +1292,13 @@ function notePulls() {
   for (const e of pulls.values()) if (!e.gone && !e.live) list.push({ id: e.r.id, start: e.r.start, to: e.to, ...packPull(e) });
   return keepNote(PULL_KEY, JSON.stringify(list));
 }
+// 途中保存の記録の、直前の行に使った心拍と、空欄に戻した行。届いた版といっしょに保存してあれば（putPull）、心拍の行と同じときに書いた r.pull のほうを使う
+const rowsOf = (r) => { const w = Array.isArray(r.pull?.recent) ? r.pull : r.live || {}; return { recent: rowList(w.recent).filter(isObj), redo: rowList(w.redo).filter(Array.isArray) }; };
 function addPull(r, more) {
   if (!r || pulls.has(r.id) || pulled.has(r.id)) return;
   if (r.live) {   // 停止の保存がどこにもできていない途中保存（いま記録しているものは除く）
     if (recording?.id === r.id) return;
-    r.pullTo = r.pullTo || r.end; more = { ...more, live: true, recent: rowList(r.live.recent).filter(isObj), redo: rowList(r.live.redo).filter(Array.isArray) };
+    r.pullTo = r.pullTo || r.end; more = { ...more, live: true, ...rowsOf(r) };
   }
   if (!Number.isFinite(r.pullTo)) return;
   const n = isObj(r.pull) ? r.pull : {};
@@ -1328,34 +1331,39 @@ function adoptLive(e, ev) {
   return true;
 }
 const later5 = (fn) => setTimeout(fn, 5000);
+// 覚え書き（PULL_KEY）にある1件を、保存先の記録と合わせて読みこむ。同じ記録の保存・削除と重ならないように、serial の中で呼ぶ
+async function readPull(id) {
+  const n = unread.get(id);
+  if (!n) return;   // 順番を待つ間に読みこんだ・消された
+  const s = await db.get(id);   // 読めなければ、控えは残して、あとでもう一度
+  unread.delete(id);
+  const to = Number(n.to), start = Number(n.start);
+  if (to > 0 && start > 0 && !(s && s.pullTo && !s.live)) {   // 途中保存の pullTo（届いた版といっしょに保存したとき）は、仮の時刻
+    // 確定して保存してある（fin・stopped：確定したときに、心拍と同じ保存で書いた停止時刻）ときだけ、控えを片づける。もう一度取り込むと、確かめていない値まで「確定」になる。
+    // 終了時刻は秒に丸めてあり、途中保存でも停止時刻をこえることがあるので、判断に使わない
+    if (s && (s.fin === to || s.stopped === to)) { pulled.add(id); native({ cmd: "recDone", id: start }); return; }
+    // 停止したときの保存に失敗していた：途中まで（なければ空）の記録に、iPhone 側の控えを全部入れ直す（whole・tail は使わない）
+    const { live, ...x } = s || { id, start, t: [], hr: {}, people: {} };
+    addPull({ ...x, end: to, pullTo: to }, { blank: !s, ...(live ? rowsOf(s) : {}) });
+  } else if (s) addPull(s, isObj(s.pull) ? {} : { whole: n.whole === true, tail: Number(n.tail) || 0, got: isObj(n.got) ? n.got : undefined });
+  const e = pulls.get(id);
+  if (!e || !(to > 0)) return;
+  // どちらの場合も、直前の行に使った心拍（recent）と空欄に戻した行（redo）を引きつぐ。途中保存の行にも、切れる前の心拍が入ったままのことがある
+  const redo = rowList(n.redo).filter(Array.isArray), was = (k, off) => redo.some((x) => x[0] === k && x[1] === off), had = (k, off) => (e.redo || []).some((x) => x[0] === k && x[1] === off);
+  const late = rowList(n.recent).filter(isObj);
+  e.recent = [...e.recent.map((h) => (late.some((x) => x.ok && sameRow(x, h)) ? { ...h, ok: 1 } : h)), ...late.filter((h) => !e.recent.some((x) => sameRow(x, h)))].filter((h) => !was(h.k, h.off));   // ok：保存したあとで、接続が続いていたと分かった印
+  for (const x of redo) {
+    const [k, off, v, at, t, link, doubt] = x;
+    if (had(k, off)) continue;   // 記録のほうも、空欄に戻したあとで保存してある：いま値が入っていれば、そのあとで入った実測（同じ心拍数のこともある）。もう一度消さない
+    // 空欄のまま保存できていた・行がまだない場合も、控えから入れ直せるように覚え直す
+    if (isBlank(e.r, k, off)) (e.redo = e.redo || []).push([k, off, v, Number(at) || 0, ...x.slice(4, 7)]);
+    else blankRow(e.r, k, off, v, Number(at) || 0, { t, link }, doubt);
+  }
+}
 async function loadPulls() {
   await sideReady;
   let again = false;
-  for (const [id, n] of [...unread]) {
-    let s;
-    try { s = await db.get(id); } catch { again = true; continue; }   // 今は読めない：控えは残して、あとでもう一度
-    unread.delete(id);
-    const to = Number(n.to), start = Number(n.start);
-    if (to > 0 && start > 0 && !(s && s.pullTo)) {
-      // 確定して保存してある（stopped：確定したときに、心拍と同じ保存で書いた停止時刻）ときだけ、控えを片づける。
-      // 終了時刻は秒に丸めてあり、途中保存でも停止時刻をこえることがあるので、判断に使わない
-      if (s && s.stopped === to) { pulled.add(id); native({ cmd: "recDone", id: start }); continue; }
-      // 停止したときの保存に失敗していた：途中まで（なければ空）の記録に、iPhone 側の控えを全部入れ直す（whole・tail は使わない）
-      const { live, ...x } = s || { id, start, t: [], hr: {}, people: {} };
-      addPull({ ...x, end: to, pullTo: to }, { blank: !s, ...(live ? { recent: rowList(live.recent).filter(isObj), redo: rowList(live.redo).filter(Array.isArray) } : {}) });
-    } else if (s) addPull(s, isObj(s.pull) ? {} : { whole: n.whole === true, tail: Number(n.tail) || 0, got: isObj(n.got) ? n.got : undefined });
-    const e = pulls.get(id);
-    if (!e || !(to > 0)) continue;
-    // どちらの場合も、直前の行に使った心拍（recent）と空欄に戻した行（redo）を引きつぐ。途中保存の行にも、切れる前の心拍が入ったままのことがある
-    const redo = rowList(n.redo).filter(Array.isArray), was = (k, off) => redo.some((x) => x[0] === k && x[1] === off);
-    e.recent = [...e.recent, ...rowList(n.recent).filter((h) => isObj(h) && !e.recent.some((x) => sameRow(x, h)))].filter((h) => !was(h.k, h.off));
-    for (const x of redo) {
-      const [k, off, v, at, t, link, doubt] = x;
-      // 空欄のまま保存できていた・行がまだない場合も、控えから入れ直せるように覚え直す
-      if (isBlank(e.r, k, off)) { if (!(e.redo || []).some((x) => x[0] === k && x[1] === off)) (e.redo = e.redo || []).push([k, off, v, Number(at) || 0, ...x.slice(4, 7)]); }
-      else blankRow(e.r, k, off, v, Number(at) || 0, { t, link }, doubt);
-    }
-  }
+  for (const id of [...unread.keys()]) await serial(id, () => readPull(id)).catch(() => { again = true; });
   if (!(await scanPulls())) again = true;
   notePulls();
   if (again) later5(loadPulls);
@@ -1379,7 +1387,10 @@ async function scanPulls() {
       for (const s of await db.some(todo.slice(i, i + 25))) {
         if (!s) continue;
         if (Array.isArray(s.guess)) guesses.set(s.id, s.guess);
-        if (s.pullTo || s.live) { if (!unread.has(s.id)) addPull(s); }
+        if (waits(s)) await serial(s.id, async () => {   // 同じ記録を消している・直している途中なら、それが終わってから、読み直して入れる（途中の古い内容を持ちこむと、手元と保存先が食い違う）
+          if (pulls.has(s.id) || pulled.has(s.id) || unread.has(s.id)) return;
+          const cur = await db.get(s.id); if (cur && waits(cur)) addPull(cur);
+        });
         else if (!Array.isArray(s.guess) && Number.isSafeInteger(s.id) && !pulls.has(s.id) && !unread.has(s.id)) checked.add(s.id);   // 控えだけが残っていて取り込み中の記録（前の版の途中保存には印がない）は、まだ終わっていない
       }
       keepNote(CHECK_KEY, JSON.stringify([...checked]));   // 途中で閉じられても、続きから
@@ -1392,11 +1403,12 @@ async function scanPulls() {
 }
 // 保存した記録の一覧。取り込み待ちの記録は、いま手元で直しているものを使う（古い控えでメモや心拍を上書きしない）
 async function allSessions() {
-  const out = [];
-  for (let s of await db.all()) {
+  const out = [], all = await db.all();
+  // 読んだ直後（ほかの処理が保存先を変える前）に、まとめて手元に入れる。消している・直している途中の記録と、覚え書きをまだ読んでいない記録は、いまの内容を見せるだけにする（readPull・scanPulls が、順番を待って入れる）
+  if (NATIVE) for (const s of all) if (!lines.has(s.id) && !unread.has(s.id)) addPull(s);
+  for (let s of all) {
     if (NATIVE && (s.pullTo || s.live) && pulled.has(s.id)) s = await db.get(s.id);   // 読んでいる間に取り込みが終わった：読み直す
     if (!s) continue;
-    if (NATIVE) addPull(s);
     const f = edits.get(s.id)?.fail;
     if (f && !pulls.has(s.id)) s = applyEdit({ ...s }, f, edits.get(s.id));   // まだ保存できていない入力がある：それも合わせて見せる
     out.push(pulls.get(s.id)?.r || s);
@@ -1406,7 +1418,9 @@ async function allSessions() {
   for (const e of pulls.values()) if (!have.has(e.r.id) && !e.gone) out.push(e.r);   // まだ保存できていない記録も見せる
   return out;
 }
-const pullNote = (s) => (s.pullTo && !s.live ? "取り込み待ち" : s.lost ? "一部の心拍なし" : "");
+// 「一部の心拍なし」と知らせるか：印（lost）があるか、使い回しかどうか決められずに空欄にしたマスが、まだ埋まっていない（前の版のアプリがメモを直して送り返すと、lost の印だけが消えることがある）
+const partial = (s) => !!s.lost || Object.keys(cutOf(s)).some((k) => s.cut[k].some((x) => x[2] === 1 && isBlank(s, k, x[0])));
+const pullNote = (s) => (s.pullTo && !s.live ? "取り込み待ち" : partial(s) ? "一部の心拍なし" : "");
 // いまの接続で受け取った心拍だけを、現在の値に使う（前の接続のものは、その時刻の記録にだけ残す）
 function useNewest(a) {
   const n = a.newest;
@@ -2241,9 +2255,9 @@ if (NATIVE) addIds(restored, readNote(CLOUD_BACK_KEY));
 function saveRestored() { return keepNote(CLOUD_BACK_KEY, JSON.stringify([...restored])); }
 const isBack = (s) => s.back === true || restored.has(s.id);
 // この端末の中だけで使う項目。iCloud に送る中身と、バックアップには入れない
-const LOCAL = ["back", "guess", "pull", "live", "orig"];
+const LOCAL = ["back", "guess", "pull", "live", "orig", "fin"];
 const strip = (s) => { const x = { ...s }; for (const k of LOCAL) delete x[k]; return x; };
-const carry = (n, cur) => { for (const k of ["back", "guess", "orig"]) if (cur && cur[k] !== undefined) n[k] = cur[k]; return n; };
+const carry = (n, cur) => { for (const k of ["back", "guess", "orig", "fin"]) if (cur && cur[k] !== undefined) n[k] = cur[k]; return n; };
 // s.re：バックアップから手動で戻した時刻。戻すことは、元の記録の時刻とは別の、新しい操作。これより前に出された削除では、本体も元データも消えてはいけない。
 // 　守る印（back）を外すのは、本体も元データも、この時刻より新しい位置に置いて確かめたあと（finish）。そのあとは、どの端末（前の版のアプリも）から見ても、戻すより前の削除より新しい
 // s.orig：食い違いで使わなかった元データ（心拍だけ）。iCloud にあると確かめたあとも、この端末に持っておく。前の版のアプリは、いちばん新しいファイルのほかを片づけてしまうので、なくなっていたら送り直す
@@ -2260,8 +2274,8 @@ function addOrig(list, kept) {
 const TRASH = "trash:", TRASH_MAX = 20, trash = new Map();   // 記録の番号 → { at：残した時刻, s, ev：取り込み待ちの記録を消している間に届いた、iPhone 側の返事 }
 const copyOf = (x) => JSON.parse(JSON.stringify(x)), ownExtra = (s) => ({ name: "", mod: 0, s, own: 1 });
 function rawOf(s) {
-  const e = pulls.get(s.id), x = copyOf(s);
-  if (e) { x.pull = copyOf({ ...packPull(e), extra: e.extra || [] }); if (x.live) x.live = { recent: x.pull.recent, redo: x.pull.redo }; }
+  const e = pulls.get(s.id), x = copyOf(e ? e.r : s);   // 心拍の行と待機情報は、必ず同じ所（手元で直しているもの）から取る。別々に取ると、「空欄に戻した」という情報と、戻す前の心拍が組になり、切れる前の値が確定してしまう
+  if (e) { x.updatedAt = Math.max(verOf(s), verOf(e.r)); x.pull = copyOf({ ...packPull(e), extra: e.extra || [] }); if (x.live) x.live = { recent: x.pull.recent, redo: x.pull.redo }; }
   if (x.live) delete x.pullTo;   // 途中保存：停止した時刻は、まだ仮のもの
   return x;
 }
@@ -3302,6 +3316,7 @@ async function cloudReceive(name, json, at) {
     else if (verOf(cur) <= goneAt(id) && !isBack(cur)) {
       // 手元は消す前の版、届いたのは消したあとに戻した・直した版：保存できてから、丸ごと置きかわる（保存できなければ、手元の版が残る）。
       // 書いている途中のメモは消さない（保存するときに、新しい版へ入れる）
+      if (cur.fin) s.fin = cur.fin;
       if (cur.guess) s.guess = cur.guess;   // 切断の照合待ちは、この端末にしかない
       if (alone(cur) && !knewIt(goneAt(id), id, verOf(cur)) && !(await toTrash(cur))) throw new Error("trash");   // ほかの端末が知らない中身があり、見て消したと分からない：控えを残してから
       await db.put(setNote(s, noteOf(s))); see({ sig: sig(s), s: null });
