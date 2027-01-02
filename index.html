@@ -860,7 +860,7 @@ window.__nativeHR = (ev) => {
     case "state": {
       if (ev.state === "forgotten") return;
       const t = a || createAthlete("ble:" + ev.id, ev.name || "心拍計", { native: true, id: ev.id });
-      noteEnds(ev.id, ev.ends);
+      noteEnds(ev.id, ev.ends, ev.link);
       if (ev.link < t.link) break;   // 前の接続の知らせが遅れて届いただけ
       checkLink(t, ev.link, ev.ends); releaseHold(t, ev.seq);
       // 「接続済み」がもう一度届くだけ（アプリに戻ったときの同期）なら、今の計測はそのまま
@@ -913,23 +913,34 @@ function dropStale(a) {
     const end = (a.ends || []).find((x) => x[0] === h.link)?.[1] ?? awaySince;
     if (!(h.at > end && h.t <= end) || secOf(h.r, h.t) === h.off) return true;   // その秒に測った値は、使い回しではない
     const i = h.r === recording || pulls.get(h.r.id)?.r === h.r ? h.r.t.lastIndexOf(h.off) : -1;
-    if (i >= 0) blankRow(h.r, a.key, h.off, h.v, h.at);
+    if (i >= 0) blankRow(h.r, a.key, h.off, h.v, h.at, h);
     return false;
   });
 }
 let liveRedo = [];
 // 切れる前の心拍を入れていた行を空欄に戻す。停止した記録なら「その人・その秒は、行を作った時刻（at）までの控えの実測で入れ直してよい」と覚えておく
-function blankRow(r, k, off, v, at) {
+// h：その行に使った心拍（測った時刻と接続番号もいっしょに残す。本物の実測なので、iPhone 側に何も残っていないときに、その前の行が使い回しでない証拠にもなる）。doubt：使い回しかどうか決められずに空欄にした
+function blankRow(r, k, off, v, at, h, doubt) {
   const i = r.t.lastIndexOf(off), e = pulls.get(r.id);
   if (i < 0 || r.hr[k]?.[i] !== v) return;
   r.hr[k][i] = null;
-  if (r === recording) liveRedo.push([k, off, v, at]);   // すぐあとに停止したときのために
-  else if (e && e.r === r) { (e.redo = e.redo || []).push([k, off, v, at]); notePulls(); }
+  const row = h && h.t > 0 ? [k, off, v, at, h.t, h.link ?? 0, doubt ? 1 : 0] : [k, off, v, at];
+  if (r === recording) liveRedo.push(row);   // すぐあとに停止したときのために
+  else if (e && e.r === r) { (e.redo = e.redo || []).push(row); notePulls(); }
 }
 // 停止した記録：毎秒の処理より前に切れていたと分かる行を空欄に戻す（切断の知らせより先に停止した・アプリを開き直したとき）。
 // 切れたと分かるもの：iPhone 側が記録といっしょに残した切断の時刻（e.cuts）・接続の知らせに付いてくる切断の時刻（linkEnds）・控えの接続番号。
 // 新しい実測が1つもなくても、切断の時刻だけで分かる。一度確かめた行は recent から外す（あとから入った実測を、もう一度消さない）
 const linkEnds = new Map();   // 心拍計 → [[接続番号, 切れた時刻], …]
+const linkNow = new Map();    // 心拍計 → いまの接続番号
+// その行を作ったあとまで、同じ接続が続いていたと確かめられるか（行の値は、切れる前の使い回しではない）。
+// 接続番号は、アプリが起動するたびに0から始まる。番号が同じだけでは、同じ接続とは言えないので、iPhone 側のアプリが記録したときから動き続けている証拠もいる：
+// 画面がそのときのまま（same）か、記録を始めてからその行までの間の切断の時刻を、だれか1人の分でも覚えている
+function steadyLink(h, start, same) {
+  const id = h.k.slice(4), link = linkNow.get(id);
+  if (link === undefined || !(same || [...linkEnds.values()].some((l) => l.some((x) => Array.isArray(x) && x[1] >= start && x[1] <= h.at)))) return false;
+  return link === h.link || (linkEnds.get(id) || []).some((x) => Array.isArray(x) && x[0] === h.link && x[1] >= h.at);
+}
 const crossed = (h, ends) => Array.isArray(ends) && ends.some((x) => Array.isArray(x) && x[0] === h.link && h.t <= x[1] && x[1] < h.at);
 const secOf = (r, t) => Math.round((t - r.start) / 1000);
 // その行より前に切れていた。行のあと（停止まで）に新しい接続で測った心拍は、次の行がない最後の行だけ、同じ秒の実測として使う（次の行があれば、そちらに入っている）
@@ -941,21 +952,22 @@ function checkCuts(e, samples = []) {
   const hit = (e.recent || []).filter((h) => stale(e, h, samples));
   if (!hit.length) return;
   e.recent = e.recent.filter((h) => !hit.includes(h));
-  for (const h of hit) blankRow(e.r, h.k, h.off, h.v, h.at);
+  for (const h of hit) blankRow(e.r, h.k, h.off, h.v, h.at, h);
   notePulls();
 }
 // 確定したあとで、切断の知らせが遅れて届いた：確かめられていなかった行だけを直す。
 // 確かめられなかった行は、記録と同じ保存の中（s.guess）に残してある。直したものを保存できるまでは、直す内容（fixes）を持ち続け、アプリを閉じてもやり直す
 const guesses = new Map();   // 記録の番号 → s.guess（保存先にあるものの写し）
-const fixes = new Map();     // 記録の番号 → 切れていたと分かった行
+const fixes = new Map();     // 記録の番号 → 切れていたと分かった行（ok：空欄にしておいたが、接続が続いていたと分かった行）
 const FIX_KEY = "hrTeamMonitor.cutFixes.v1";
 const sameRow = (a, b) => a.k === b.k && a.off === b.off && a.at === b.at;
-function noteEnds(id, ends) {
+function noteEnds(id, ends, link) {
+  if (link >= (linkNow.get(id) ?? 0)) linkNow.set(id, link);
   if (!Array.isArray(ends)) return;
   linkEnds.set(id, ends);
   for (const e of pulls.values()) checkCuts(e);
   for (const [rid, rows] of guesses) {
-    const old = fixes.get(rid) || [], hit = rows.filter((h) => h.k === "ble:" + id && crossed(h, ends) && !old.some((x) => sameRow(x, h)));
+    const old = fixes.get(rid) || [], hit = rows.map((h) => (h.k === "ble:" + id && crossed(h, ends) ? h : h.blank && steadyLink(h, rid) ? { ...h, ok: 1 } : null)).filter((h) => h && !old.some((x) => sameRow(x, h)));
     if (hit.length) { fixes.set(rid, [...old, ...hit]); saveFixes(); }
   }
   runFixes();
@@ -979,8 +991,12 @@ async function runFixes() {
           // 照合待ちかどうかは、確かさの数では決めない：未確定の同じ値の版と合わさると、その版の値の数だけ確かさが上がってしまう
           const set = [];
           for (const h of rows) {
-            noteCut(cur, h.k, h.off, h.v);
             const i = cur.t.lastIndexOf(h.off);
+            if (hit.some((x) => x.ok && sameRow(x, h))) {   // 空欄にしておいた値は、正しかった。その秒がまだ空欄のままなら、戻す
+              if (i >= 0 && cur.hr[h.k]?.[i] === null && sureOf(cur, h.k, baseOf(cur))[i] < 2 * CELL) set.push([h.k, i, h.v, 2 * CELL + hrCount(cur)]);
+              continue;
+            }
+            noteCut(cur, h.k, h.off, h.v);
             if (i >= 0 && cur.hr[h.k]?.[i] === h.v && sureOf(cur, h.k, baseOf(cur))[i] < 2 * CELL) set.push([h.k, i, null, CUT]);
           }
           setCells(cur, set);
@@ -1113,10 +1129,10 @@ function backfill(ev) {
     const adopt = e.live;
     if (adopt && !(last && adoptLive(e, ev))) return;
     // iPhone 側に心拍の行が残っていない：直前の行に使った心拍（測った時刻・値・接続番号）は画面側も覚えている。これも本物の実測なので、同じように使う（記録そのものが残っていないときは、数秒だけの記録を作らない）
-    if (last && ev.known === false && !e.blank) samples = [...samples, ...(e.recent || []).map((h) => [h.t, h.k.slice(4), h.v, h.link])];
+    if (last && ev.known === false && !e.blank) samples = [...samples, ...(e.recent || []).map((h) => [h.t, h.k.slice(4), h.v, h.link]), ...(e.redo || []).filter((x) => x[4] > 0).map(([k, , v, , t, link]) => [t, k.slice(4), v, link])];
     if (isObj(ev.cuts)) { e.cuts = ev.cuts; if (last) e.sure = true; }   // sure：停止までの切断が、全部分かっている
     checkCuts(e, samples);
-    if (last && !e.sure && (ev.cutsLost || (adopt && ev.known === false))) blankUnsure(e, samples);
+    if (last && !e.sure && (ev.cutsLost || ev.known === false)) blankUnsure(e, samples);
   }
   const redo = (t, id) => (e.redo || []).some(([k, off, , at]) => k === "ble:" + id && t <= at && off === secOf(r, t));
   const unheard = (t, id) => e.got?.["ble:" + id] !== undefined && t > e.got["ble:" + id];   // 測ったのに、停止までに知らせが届いていなかった心拍（空欄にだけ入る）
@@ -1126,12 +1142,12 @@ function backfill(ev) {
   if (r === recording) { if (n) { touch(r); saveLive(r); } return; }
   if (last) { if (e.recent?.length) e.recent = e.sure ? [] : e.recent.filter((h) => !alive(h, samples)); finishPull(e, ev.known === false); }
 }
-// iPhone 側の「切断の時刻」だけが読めなかった：使い回しかもしれない行（そのあと同じ接続の心拍がない行）は、正しいとも誤りとも決められない。
+// iPhone 側の「切断の時刻」が読めなかった・iPhone 側に何も残っていなかった：使い回しかもしれない行（そのあと同じ接続の心拍がなく、接続が続いていたとも確かめられない行）は、正しいとも誤りとも決められない。
 // 値を確定させずに空欄に戻し（同じ秒の実測があれば、このあと入る）、「一部の心拍なし」とする。使わなかった値は、記録の中（s.guess）に控えておく
 function blankUnsure(e, samples) {
-  const hit = (e.recent || []).filter((h) => !alive(h, samples));
+  const hit = (e.recent || []).filter((h) => !alive(h, samples) && !steadyLink(h, e.r.start, !e.old));
   e.recent = [];
-  for (const h of hit) { blankRow(e.r, h.k, h.off, h.v, h.at); (e.doubt = e.doubt || []).push(h); }
+  for (const h of hit) blankRow(e.r, h.k, h.off, h.v, h.at, h, true);
   notePulls();
 }
 const isBlank = (r, k, off) => { const i = r.t.lastIndexOf(off); return i < 0 || r.hr[k]?.[i] == null; };
@@ -1165,14 +1181,18 @@ async function finishPull(e, lost) {
     // 確定した内容は別に作り、保存できてから手元に反映する（失敗したら、取り込み待ちのまま iPhone 側の控えも残る）
     let n = setNote({ ...r }, noteOf(r)), kept = r.kept || [];
     delete n.pullTo; delete n.pull; delete n.live;
-    const doubt = (e.doubt || []).filter((h) => isBlank(r, h.k, h.off));   // 使い回しかどうか決められず、空欄にした行。値は控えておく
+    const doubt = (e.redo || []).filter((x) => x[6] === 1 && isBlank(r, x[0], x[1])).map(([k, off, v, at, t, link]) => ({ k, off, at, t, link, v, blank: 1 }));   // 使い回しかどうか決められず、空欄にした行。値は控えておく
     n.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
     if ((lost && unsolved(e)) || doubt.length) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
     // 切れる前の値の使い回しか、まだ確かめられない行（その秒に測った値なら、使い回しではない）：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
     const guess = (e.recent || []).filter((h) => !isBlank(n, h.k, h.off) && secOf(n, h.t) !== h.off).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
     // 一部の心拍なしの記録では、空欄にした行の値（切れる前の使い回し・決められなかった値）を覚えておく：ほかの端末の未確定の版に同じ値があっても、戻さない
     if (n.lost) { for (const [k, off, v] of e.redo || []) if (isBlank(n, k, off)) noteCut(n, k, off, v); }
-    if (guess.length) { n.hr = { ...n.hr }; for (const h of guess) n.hr[h.k] = [...n.hr[h.k]]; setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0])); }
+    if (guess.length || n.lost) { n.hr = { ...n.hr }; for (const k in n.hr) n.hr[k] = [...n.hr[k]]; }
+    // 「一部の心拍なし」は記録全体の知らせ。マスごとの確かさは別に付ける：実際に測った値（確かめられない行のほか）は確定した値。
+    // 空欄は、iPhone 側の控えと照合できたときだけ「測っていない」と決まる（控えがなければ、ほかの版の値で埋めてよい）
+    if (n.lost) { const q = 2 * CELL + hrCount(n), set = []; for (const k in n.hr) n.hr[k].forEach((v, i) => { set.push([k, i, v, v === null ? (lost ? 0 : q) : q]); }); setCells(n, set); setCells(n, doubt.map((h) => [h.k, n.t.lastIndexOf(h.off), null, 0])); }
+    if (guess.length) setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0]));
     // 待っている間に届いた、ほかの端末の版の心拍を合わせる（元のファイルは iCloud にあるまま。片づけは settle が確かめてから行う）
     for (const x of e.extra || []) {
       const mine = n, res = mergeRec(plain(n), x.s);
@@ -1315,10 +1335,11 @@ async function loadPulls() {
     // どちらの場合も、直前の行に使った心拍（recent）と空欄に戻した行（redo）を引きつぐ。途中保存の行にも、切れる前の心拍が入ったままのことがある
     const redo = rowList(n.redo).filter(Array.isArray), was = (k, off) => redo.some((x) => x[0] === k && x[1] === off);
     e.recent = [...e.recent, ...rowList(n.recent).filter((h) => isObj(h) && !e.recent.some((x) => sameRow(x, h)))].filter((h) => !was(h.k, h.off));
-    for (const [k, off, v, at] of redo) {
+    for (const x of redo) {
+      const [k, off, v, at, t, link, doubt] = x;
       // 空欄のまま保存できていた・行がまだない場合も、控えから入れ直せるように覚え直す
-      if (isBlank(e.r, k, off)) { if (!(e.redo || []).some((x) => x[0] === k && x[1] === off)) (e.redo = e.redo || []).push([k, off, v, Number(at) || 0]); }
-      else blankRow(e.r, k, off, v, Number(at) || 0);
+      if (isBlank(e.r, k, off)) { if (!(e.redo || []).some((x) => x[0] === k && x[1] === off)) (e.redo = e.redo || []).push([k, off, v, Number(at) || 0, ...x.slice(4, 7)]); }
+      else blankRow(e.r, k, off, v, Number(at) || 0, { t, link }, doubt);
     }
   }
   if (!(await scanPulls())) again = true;
@@ -2555,7 +2576,18 @@ const CUT = 0;   // 切れていたと分かった空欄：ほかの版に別の
 const cutOf = (s) => (isObj(s.cut) ? s.cut : {});
 const isCut = (s, k, off, v) => (cutOf(s)[k] || []).some((x) => x[0] === off && x[1] === v);
 const byPair = (p, q) => p[0] - q[0] || p[1] - q[1], CUT_MAX = 2000;   // 選手1人ぶんの上限。並べてから切るので、どの順番で足しても同じ
-function noteCut(s, k, off, v) { if (v != null && !isCut(s, k, off, v)) s.cut = { ...cutOf(s), [k]: [...(cutOf(s)[k] || []), [off, v]].sort(byPair).slice(0, CUT_MAX) }; }
+// 印には2とおりある。
+// ・照合ずみ：iPhone 側の控えの行と照合した記録（一部の心拍なしでない）で付けた。その秒に、同じ値の実測はない
+// ・照合できていない：「一部の心拍なし」の記録で付けた。その秒に、あとから同じ値を実際に測っていたかもしれない（つなぎ直したあとの、たまたま同じ心拍数）。
+//   この印だけでは、ほかの版の値を「誤り」と決めない：空欄にはするが、その値のある版は、元のデータとして残す（mergeRec の loose）
+// 一部の心拍なしでない記録にまざった「照合できていない」ほうだけ、3つめに 1 を付ける
+const loose = (s, x) => !!s.lost || x[2] === 1;
+function noteCut(s, k, off, v, weak) {
+  if (v == null) return;
+  const l = cutOf(s)[k] || [], old = l.find((x) => x[0] === off && x[1] === v), one = weak && !s.lost ? [off, v, 1] : [off, v];
+  if (old && (old.length === one.length || old.length === 2)) return;
+  s.cut = { ...cutOf(s), [k]: [...l.filter((x) => x !== old), one].sort(byPair).slice(0, CUT_MAX) };
+}
 const cutKey = (s) => Object.keys(cutOf(s)).sort().map((k) => [k, [...s.cut[k]].sort(byPair)]);
 // 一部のマスだけ、値と確かさを入れ直す（list：[選手, 行, 値, 確かさ]）。s.hr の中の並びは書きかえる
 function setCells(s, list) {
@@ -2588,26 +2620,36 @@ function mergeRec(a, b) {
   const rows = [...ak.map((k, i) => [a.t[i], i, bi.get(k) ?? -1, k]), ...bk.map((k, j) => [b.t[j], -1, j, k]).filter((q) => !ai.has(q[3]))];
   rows.sort((p, q) => p[0] - q[0] || nth(p[3]) - nth(q[3]));   // 同じ秒の中は、出てきた順（数として比べる）
   m.t = rows.map((q) => q[0]);
-  for (const s of [a, b]) for (const k in cutOf(s)) for (const [off, v] of s.cut[k]) noteCut(m, k, off, v);
+  for (const s of [a, b]) for (const k in cutOf(s)) for (const x of s.cut[k]) noteCut(m, k, x[0], x[1], loose(s, x));
   const qa = baseOf(a), qb = baseOf(b), sure = {};
+  // 使い回しの疑いがある値を、その版が「実測」と言えるか：一部の心拍なしでない・確定している（確かさ 1以上）か、切断を見分けられる版のアプリが、疑いをかけずに残した値（印や確かさの付いた版）。
+  // 切断を見分けない版のアプリの「一部の心拍なし」の値は、言えない（最後の行は、いつも使い回しかもしれない）
+  const knows = (s) => !!(s.cut || s.mix), says = (s, q) => q >= CELL || (q > 0 && knows(s));
   for (const k of new Set([...Object.keys(a.hr), ...Object.keys(b.hr)])) {
     const ha = a.hr[k], hb = b.hr[k], sa = ha && sureOf(a, k, qa), sb = hb && sureOf(b, k, qb), q = sure[k] = [];
-    const dead = m.cut?.[k] && new Set(m.cut[k].map((x) => x.join()));
+    const dead = m.cut?.[k] && new Map(m.cut[k].map((x) => [x[0] + "," + x[1], loose(m, x)]));
     m.hr[k] = rows.map(([off, i, j]) => {
       let p = sa && i >= 0 ? sa[i] : -1, r = sb && j >= 0 ? sb[j] : -1, u = p < 0 ? null : ha[i] ?? null, v = r < 0 ? null : hb[j] ?? null;
-      if (dead) { if (u !== null && p < 2 * CELL && dead.has(off + "," + u)) { u = null; p = CUT; } if (v !== null && r < 2 * CELL && dead.has(off + "," + v)) { v = null; r = CUT; } }   // 使い回しだと分かっている値
-      if (u === v || p < 0 || r < 0) { q.push(Math.max(p, r)); return p < 0 ? v : u; }
+      let la = null, lb = null;   // 照合できていない印だけで空欄にした値（その秒に実際に測ったものかもしれない）
+      if (dead) {   // 使い回しだと分かっている値。その版が実測だと言えない値なら、照合できていない印でも使わない（値そのものは、印の中に残っている）
+        const d = u !== null && p < 2 * CELL ? dead.get(off + "," + u) : undefined, e = v !== null && r < 2 * CELL ? dead.get(off + "," + v) : undefined;
+        if (d !== undefined) { if (d && says(a, p)) la = u; u = null; p = CUT; } if (e !== undefined) { if (e && says(b, r)) lb = v; v = null; r = CUT; }
+      }
+      const pick = (w, z) => { q.push(z); if (z < 2 * CELL) { if (la !== null && la !== w) lossA = true; if (lb !== null && lb !== w) lossB = true; } return w; };   // 確定した値が別にあれば、そちらが正しい
+      if (u === v || p < 0 || r < 0) return pick(p < 0 ? v : u, Math.max(p, r));
       const x = Math.floor(p / CELL), y = Math.floor(r / CELL);
       const useA = x !== y ? x > y : u === null || v === null ? (u === null) === (x === 2) : p !== r ? p > r : u > v;
       const lose = useA ? v : u, sureWin = Math.max(x, y) === 2 && Math.min(x, y) === 0;   // 確定版と未確定版なら確定版が正しい。それ以外の食い違いは決められない
       if (lose !== null && !sureWin) { if (useA) lossB = true; else lossA = true; }
-      q.push(useA ? p : r); return useA ? u : v;
+      return pick(useA ? u : v, useA ? p : r);
     });
     const x = a.people?.[k], y = b.people?.[k], w = (o) => (o ? (o.name && o.name !== "名無し" ? "1" : "0") + JSON.stringify(o) : "");
     m.people[k] = w(x) >= w(y) ? x : y;
   }
   const base = baseOf(m), mix = {};
   for (const k in sure) if (sure[k].some((q) => q !== base)) mix[k] = mixOf(sure[k]);
+  // 確定したマスは、もう印の強さに左右されない：3つめの 1 を外して、印の形をそろえる
+  for (const k in cutOf(m)) if (m.cut[k].some((x) => x.length > 2)) m.cut[k] = m.cut[k].map((x) => (x.length > 2 && sure[k]?.[m.t.lastIndexOf(x[0])] >= 2 * CELL ? [x[0], x[1]] : x));
   if (Object.keys(mix).length) m.mix = mix;
   m.end = endOf(m, Math.max(a.end, b.end));
   return { m, lossA, lossB };
@@ -3429,7 +3471,7 @@ function sanitizeSession(x, notes) {
     // 切れる前の値の使い回しだと分かっている値
     if (isObj(x.cut)) {
       const cut = {};
-      for (const k of Object.keys(x.cut)) if (keys.includes(k) && Array.isArray(x.cut[k])) { const l = x.cut[k].filter((q) => Array.isArray(q) && q.length === 2 && Number.isFinite(q[0]) && Number.isFinite(q[1])).map((q) => [q[0] + shift, q[1]]).sort(byPair).slice(0, CUT_MAX); if (l.length) cut[k] = l; }
+      for (const k of Object.keys(x.cut)) if (keys.includes(k) && Array.isArray(x.cut[k])) { const l = x.cut[k].filter((q) => Array.isArray(q) && (q.length === 2 || (q.length === 3 && q[2] === 1)) && Number.isFinite(q[0]) && Number.isFinite(q[1])).map((q) => (q.length === 3 && !out.lost ? [q[0] + shift, q[1], 1] : [q[0] + shift, q[1]])).sort(byPair).slice(0, CUT_MAX); if (l.length) cut[k] = l; }
       if (Object.keys(cut).length) out.cut = cut;
     }
   }
