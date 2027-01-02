@@ -1243,32 +1243,35 @@ function removeSession(id, known, tellCloud) {
     const cur = e ? e.r : known || tellCloud ? await db.get(id) : null;
     const had = trash.get(id);
     if (known && !(await known(cur))) return false;
-    if (e) { e.gone = true; notePulls(); }
+    const ver = cur ? verOf(cur) : 0;
+    let top = cur ? Math.max(ver, (cur.re || 0) + 1) : 0;   // 消すのは、この端末が中身を知っている版まで（まだ読んでいない新しい版は、ほかの端末が直したもの）
+    for (const f of cloud.files.get(id)?.list || []) if (!f.del && (cloud.seen.has(f.name) || e?.extra?.some((x) => x.name === f.name))) top = Math.max(top, f.t);   // e.extra：取り込みを待つ間に読んで、覚えてある版
+    // 消していることを、先に覚え書きに書く：消した直後にアプリが終わっても、iCloud や iPhone 側の控えから戻ってこない（消す前に終わったときは、記録が残っているので、覚え書きのほうを取り消す）
+    if (tellCloud && NATIVE) { delSoon[id] = delTime(id, top, ver); writeCloudDels(); }
+    if (e) { e.gone = e.del = true; notePulls(); }
     try {
       await db.del(id);
       // ほかの端末の削除で消している間に、この端末でメモや写真を直しはじめた：いっしょに消さず、記録を元に戻す（書き終わって保存すると、消したあとで直した記録になる）
       if (known && unsaved(id)) {
         const t = trash.get(id), mine = t && t !== had && !t.more;   // mine：いま残した控え（前の控えは入っていない）。もういらない。取り込み待ちなら、控えに入れた iPhone 側の返事も使うので、確定するまで残す
         if (e) { if (mine) e.bin = 1; e.unsaved = Date.now(); await putPull(e); } else { await db.put(cur); if (mine) dropTrash(id, false); }
-        if (e) { e.gone = false; notePulls(); if (t && t.ev) backfill({ ...t.ev, since: e.r.start }); }
+        if (e) { e.gone = e.del = false; notePulls(); if (t && t.ev) backfill({ ...t.ev, since: e.r.start }); }
         return false;
       }
     }
-    catch (err) { if (e) { e.gone = false; notePulls(); } throw err; }
+    catch (err) { if (e) { e.gone = e.del = false; notePulls(); } if (tellCloud) { delete delSoon[id]; writeCloudDels(); } throw err; }
     const keep = trash.has(id) && waits(trash.get(id).s);   // 取り込み待ちの控えを残した：iPhone 側の控えも、その控えを片づけるまで残す
     const e1 = pulls.get(id);   // 起動してすぐは、消している間に、取り込み待ちの記録として読みこまれることがある（scanPulls）
     if (e1) { e1.gone = e1.r.gone = true; dropPull(e1.r, keep); } else pulled.add(id);
     if (unread.has(id)) { const n = unread.get(id); unread.delete(id); pulled.add(id); notePulls(); if (!keep && Number(n.start) > 0) native({ cmd: "recDone", id: Number(n.start) }); }   // まだ読み直していなかった控えも片づける
     edits.delete(id); setDraft(id, null); if (tellCloud) removed.add(id);
-    let top = cur ? Math.max(verOf(cur), (cur.re || 0) + 1) : 0;   // 消すのは、この端末が中身を知っている版まで（まだ読んでいない新しい版は、ほかの端末が直したもの）
-    for (const f of cloud.files.get(id)?.list || []) if (!f.del && cloud.seen.has(f.name)) top = Math.max(top, f.t);
     for (const n of [...cloud.seen.keys()]) if (n.startsWith(id + "__")) cloud.seen.delete(n);
     if (restored.delete(id)) saveRestored();
     if (cloud.out.delete(id)) saveOut();
     setMine(id, false);
     guesses.delete(id); if (fixes.delete(id)) saveFixes();
     setOk(id, null); dropAlt(id);
-    if (tellCloud) cloudForget(id, top, cur ? verOf(cur) : 0);
+    if (tellCloud) cloudForget(id, top, ver);
     return true;
   });
 }
@@ -1299,7 +1302,7 @@ function joinPulls(list) { for (const x of rowList(list)) { const n = x && typeo
 if (NATIVE) try { joinPulls(JSON.parse(localStorage.getItem(PULL_KEY) || "[]")); } catch {}
 function notePulls() {
   const list = [...unread.values()];
-  for (const e of pulls.values()) if (!e.gone && !e.live) list.push({ id: e.r.id, start: e.r.start, to: e.to, ...packPull(e) });
+  for (const e of pulls.values()) if (!e.live && (!e.gone || e.del)) list.push({ id: e.r.id, start: e.r.start, to: e.to, ...packPull(e), ...(e.del ? { del: 1 } : {}) });   // del：消している途中。消す前に終わったときは、停止した時刻がまだ要る
   return keepNote(PULL_KEY, JSON.stringify(list));
 }
 // 途中保存の記録の、直前の行に使った心拍と、空欄に戻した行。届いた版といっしょに保存してあれば（putPull）、心拍の行と同じときに書いた r.pull のほうを使う
@@ -1348,6 +1351,9 @@ async function readPull(id) {
   const s = await db.get(id);   // 読めなければ、控えは残して、あとでもう一度
   unread.delete(id);
   const to = Number(n.to), start = Number(n.start);
+  if (!s && n.del) {   // 消した直後に終わっていた：iPhone 側の控えから作り直さない。取り込み待ちの控えを残してあれば、iPhone 側の分も、その控えを片づけるまで残す
+    pulled.add(id); sideReady.then(() => { if (!(trash.has(id) && waits(trash.get(id).s))) native({ cmd: "recDone", id: start }); }); return;
+  }
   if (to > 0 && start > 0 && !(s && s.pullTo && !s.live)) {   // 途中保存の pullTo（届いた版といっしょに保存したとき）は、仮の時刻
     // 確定して保存してある（fin・stopped：確定したときに、心拍と同じ保存で書いた停止時刻）ときだけ、控えを片づける。もう一度取り込むと、確かめていない値まで「確定」になる。
     // 終了時刻は秒に丸めてあり、途中保存でも停止時刻をこえることがあるので、判断に使わない
@@ -1419,9 +1425,8 @@ async function allSessions() {
   for (let s of all) {
     if (NATIVE && (s.pullTo || s.live) && pulled.has(s.id)) s = await db.get(s.id);   // 読んでいる間に取り込みが終わった：読み直す
     if (!s) continue;
-    const f = edits.get(s.id)?.fail;
-    if (f && !pulls.has(s.id)) s = applyEdit({ ...s }, f, edits.get(s.id));   // まだ保存できていない入力がある：それも合わせて見せる
-    out.push(pulls.get(s.id)?.r || s);
+    const r = pulls.get(s.id)?.r || s, m = edits.get(s.id);
+    out.push(m && m.s !== r ? applyEdit({ ...r }, m.s, m) : r);   // まだ保存が終わっていない入力がある：それも合わせて見せる（古い文の続きを書いて、先に書いた文を消さないように）
   }
   const have = new Set(out.map((s) => s.id));
   for (const [id, m] of edits) if (m.fail && !have.has(id) && !pulls.has(id) && !m.fail.gone) { have.add(id); out.push(m.fail); }
@@ -2538,15 +2543,19 @@ function markEdit(s, what) {   // 書きかえる前に呼ぶ
 const DRAFT_KEY = "hrTeamMonitor.memoDrafts.v1", sideDrafts = {};
 function readDrafts() { const o = readNote(DRAFT_KEY); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; }
 // 書いたのに、まだ保存できていないものがあるか。開き直したすぐあとで、前回の下書きをまだ記録に戻していないときも、書いている途中と同じ（別の端末の削除で、記録も下書きも消えてしまわないように）
-const unsaved = (id) => edits.has(id) || [readDrafts()[id], sideDrafts[id]].some((d) => typeof d?.memo === "string");
+const draftOf = (id) => { const a = readDrafts()[id], b = sideDrafts[id], d = b && !(a && a.at > b.at) ? b : a; return typeof d?.memo === "string" ? d : null; };
+const unsaved = (id) => edits.has(id) || !!draftOf(id);
+const draftText = (f, m) => ({ memo: f.memo || "", at: Math.max(Date.now(), noteOf(f)), ...(typeof m.base === "string" ? { base: m.base } : {}), ...(f.memoOnly ? { start: f.start } : {}) });
+// 文の下書きを localStorage に書く（d がなければ消す）。書けなければ false
+function putDraft(id, d) {
+  const o = readDrafts();
+  if (!d && !(id in o)) return true;
+  if (d) o[id] = d; else delete o[id];
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(o)); return true; } catch { return false; }
+}
 // 残せなかったもの（{ memo, photos }。全部残せたら null）を返す
 async function setDraft(id, d) {
-  const o = readDrafts(), key = "draft:" + id, { photos, phLog, ...text } = d || {};
-  let memoOk = true;
-  if (d || id in o) {
-    if (d) o[id] = text; else delete o[id];
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(o)); } catch { memoOk = false; }
-  }
+  const key = "draft:" + id, { photos, phLog, ...text } = d || {}, memoOk = putDraft(id, d && text);
   if (d && (photos || !memoOk)) return serial(key, () => side.put(key, d)).then(() => { inSide.add(key); return null; }, () => ({ memo: !memoOk, photos: !!photos }));
   if (lines.has(key) || inSide.has(key) || sideDrafts[id]) { delete sideDrafts[id]; serial(key, () => side.del(key)).then(() => inSide.delete(key), () => {}); }
   return null;
@@ -2557,7 +2566,7 @@ async function saveFailed(s) {
   if (!m.memo && !m.photos) return null;
   const f = m.fail;
   m.lose = null;
-  m.lose = await setDraft(f.id, { memo: f.memo || "", at: Math.max(Date.now(), noteOf(f)), ...(typeof m.base === "string" ? { base: m.base } : {}), ...(f.memoOnly ? { start: f.start } : {}), ...(m.photos ? { photos: f.photos, phLog: f.phLog } : {}) });
+  m.lose = await setDraft(f.id, { ...draftText(f, m), ...(m.photos ? { photos: f.photos, phLog: f.phLog } : {}) });
   return m.lose;
 }
 const editDone = (id, m) => { if (edits.get(id) === m) { edits.delete(id); setDraft(id, null); return true; } return false; };   // 保存中に続きを書いていたら、その分はまだ
@@ -2567,7 +2576,8 @@ async function saveNote(id) {
   const mine = edits.get(id);
   if (!mine) return;
   const s = mine.s, text = s.memo || "";
-  if (fresh.has(id) && !text.trim() && !(s.photos || []).length) { edits.delete(id); return; }
+  if (fresh.has(id) && !text.trim() && !(s.photos || []).length) { edits.delete(id); setDraft(id, null); return; }
+  if (mine.memo && !mine.photos) putDraft(id, draftText(s, mine));   // 先に下書きに書く：保存の順番を待っている間に、アプリが終わっても残る（保存できたら消す）。足した写真があるときは、保存に失敗したときだけ（大きいので、毎回は書かない）
   try {
     if (!(await saveSession(s, mine))) return;   // 待つ間に消した・続きを書いた（続きの分は、このあと保存する）
     if (editDone(id, mine)) say(id, "保存しました ✓"); else if (edits.has(id)) edits.get(id).base = text;
@@ -2604,25 +2614,30 @@ setInterval(() => { for (const e of pulls.values()) if (e.unsaved) keepExtra(e);
 // メモが直す前のまま（心拍だけが新しくなった）なら、そのまま入れる。ほかで直されていて、どちらを残すか決められないときは、両方の文を残す
 async function loadDrafts() {
   await sideReady;
-  const all = { ...readDrafts() };
-  for (const id in sideDrafts) if (!all[id] || !(all[id].at > sideDrafts[id].at)) all[id] = sideDrafts[id];
-  for (const [key, d] of Object.entries(all)) {
+  for (const key of new Set([...Object.keys(readDrafts()), ...Object.keys(sideDrafts)])) {
     const id = Number(key);
-    if (!Number.isSafeInteger(id) || !d || typeof d.memo !== "string" || edits.has(id)) continue;
+    if (!Number.isSafeInteger(id) || !draftOf(id) || edits.has(id)) continue;
     let s = pulls.get(id)?.r;
     try { s = s || await db.get(id); } catch { setTimeout(loadDrafts, 5000); return; }   // 今は読めない：あとでもう一度
-    if (!s && Number.isFinite(d.start) && !(goneAt(id) >= d.at)) s = { id, start: d.start, end: d.start, t: [], hr: {}, people: {}, memoOnly: true, photos: [], updatedAt: id };
-    if (!s) { if (goneAt(id)) setDraft(id, null); continue; }
-    const now = s.memo || "", mine = typeof d.base === "string" ? d.base === now : d.at >= noteOf(s);
-    // もう入っている（空にしただけの下書きで、ほかで書いた文を消さない）・この下書きをもとに、もう書き直してある
-    const memo = !(now === d.memo || (!mine && (now.includes(d.memo) || upOf(s).has(textTag(d.memo)))));
-    let photos = false;
-    if (Array.isArray(d.photos)) { const x = mergeNote(s, { ...s, photos: d.photos.filter(safeImg), phLog: isObj(d.phLog) ? d.phLog : {} }); photos = logKey(x) !== logKey(s); if (photos) { if (!memoSure(s)) s.memoEst = true; s.memoAt = memoOf(s); s.memoTag = textTag(now); s.photos = x.photos; s.phLog = x.phLog; } }
-    if (!memo && !photos) { setDraft(id, null); continue; }
-    if (memo) s.memo = mine || d.memo.includes(now) ? d.memo : `${now}\n\n（保存できていなかったメモ）\n${d.memo}`;
-    edits.set(id, { s, memo, photos, base: now, fail: s });
+    const d = draftOf(id);
+    if (!d || edits.has(id)) continue;   // 読んでいる間に、開いた画面に入れた（openSession）
+    const gone1 = Math.max(goneAt(id), cloudDels[id] || 0);
+    if (!s && Number.isFinite(d.start) && !(gone1 >= d.at)) s = { id, start: d.start, end: d.start, t: [], hr: {}, people: {}, memoOnly: true, photos: [], updatedAt: id };
+    if (!s) { if (gone1) setDraft(id, null); continue; }
+    takeDraft(s, d);
   }
   retryEdits();
+}
+// 下書き d を、記録 s に入れる（保存は retryEdits）
+function takeDraft(s, d) {
+  const id = s.id, now = s.memo || "", mine = typeof d.base === "string" ? d.base === now : d.at >= noteOf(s);
+  // もう入っている（空にしただけの下書きで、ほかで書いた文を消さない）・この下書きをもとに、もう書き直してある
+  const memo = !(now === d.memo || (!mine && (now.includes(d.memo) || upOf(s).has(textTag(d.memo)))));
+  let photos = false;
+  if (Array.isArray(d.photos)) { const x = mergeNote(s, { ...s, photos: d.photos.filter(safeImg), phLog: isObj(d.phLog) ? d.phLog : {} }); photos = logKey(x) !== logKey(s); if (photos) { if (!memoSure(s)) s.memoEst = true; s.memoAt = memoOf(s); s.memoTag = textTag(now); s.photos = x.photos; s.phLog = x.phLog; } }
+  if (!memo && !photos) { setDraft(id, null); return; }
+  if (memo) s.memo = mine || d.memo.includes(now) ? d.memo : `${now}\n\n（保存できていなかったメモ）\n${d.memo}`;
+  edits.set(id, { s, memo, photos, base: now, fail: s });
 }
 // 起動したとき、別の保存先にある覚え書きを合わせる。読めなくても、localStorage と記録の中の印で動く
 Object.assign(joinSide, {
@@ -2982,16 +2997,16 @@ function cloudAgain() {
   if (againT || !cloud.on) return;
   againT = setTimeout(() => { againT = 0; againWait = Math.min(600000, againWait * 2); cloudStart(); }, againWait);
 }
-const cloudDels = {};   // この端末で消して、まだ iCloud に伝え終わっていない記録（番号 → 消した時刻）
+const cloudDels = {}, delSoon = {};   // この端末で消して、まだ iCloud に伝え終わっていない記録（番号 → 消した時刻）。delSoon：いま消している途中のもの
 if (NATIVE) addTimes(cloudDels, readNote(CLOUD_DEL_KEY));
-function writeCloudDels() { keepNote(CLOUD_DEL_KEY, JSON.stringify(cloudDels)); }
+function writeCloudDels() { keepNote(CLOUD_DEL_KEY, JSON.stringify({ ...cloudDels, ...delSoon })); }
 // 記録を消したことを覚えておき、iCloud に「消した印」を置く（つながっていないときは、次につながったときに置く）
 // ver：消した記録の更新時刻。時計が進んだ端末で直した記録でも消えるように、削除の時刻はそれより前にしない
+const delTime = (id, ver, seen) => { const t = Math.max(Date.now(), ver || 0); return t + (delTag(id, seen) - t % 997 + 997) % 997; };
 function cloudForget(id, ver, seen) {
   if (!NATIVE) return;
-  let t = Math.max(Date.now(), ver || 0);
-  t += (delTag(id, seen) - t % 997 + 997) % 997;
-  cloudDels[id] = t; writeCloudDels(); noteGone(id, t);
+  const t = delTime(id, ver, seen);
+  delete delSoon[id]; cloudDels[id] = t; writeCloudDels(); noteGone(id, t);
   if (cloud.on && cloud.state === "ready") native({ cmd: "cloudDel", id: String(id), t: String(t) });
 }
 // 一覧を頼む。一覧の返事も、届かないことがある：10秒待っても届かなければ、間をあけて（cloudAgain）、届くまで頼み直す
@@ -3971,6 +3986,8 @@ const fmtClock = (sec) => `${Math.floor(sec / 60)}:${pad2(Math.floor(sec % 60))}
 // 記録の詳細：日付・人数・選手の切り替え・平均と最大・グラフ・ゾーンの割合・ノート風のメモ
 let openSid = null;   // 開いている記録の番号（iCloud から新しい内容が届いたときに表示し直す）
 function openSession(s, pick) {
+  const draft = edits.has(s.id) ? null : draftOf(s.id);
+  if (draft) takeDraft(s, draft);   // 前回、保存できないまま閉じられた文・写真を、まだ記録に戻していない：先に入れる（古い文の続きを書いて、消さないように）
   if (NATIVE) checkOpened(s.id);
   showView("review");
   reviewMode = "session";
