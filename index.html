@@ -1201,7 +1201,7 @@ async function finishPull(e, lost) {
     if (n.lost) { const q = 2 * CELL + hrCount(n), set = []; for (const k in n.hr) n.hr[k].forEach((v, i) => { set.push([k, i, v, v === null ? (lost ? 0 : q) : q]); }); setCells(n, set); setCells(n, doubt.map((h) => [h.k, n.t.lastIndexOf(h.off), null, 0])); }
     if (guess.length) setCells(n, guess.map((h) => [h.k, n.t.lastIndexOf(h.off), h.v, 0]));
     // 待っている間に届いた、ほかの端末の版の心拍を合わせる（この端末にも保存してある：e.extra。元のファイルの片づけは settle が確かめてから行う）
-    ({ n, kept } = joinExtra(n, kept, extraOf(e, r.id)));
+    ({ n, kept } = joinExtra(n, kept, extraEnd(e)));
     if (kept.length) n.kept = kept;
     const open1 = guess.filter((h) => n.hr[h.k]?.[n.t.lastIndexOf(h.off)] === h.v);
     if (open1.length || doubt.length) n.guess = [...open1, ...doubt];
@@ -1314,7 +1314,7 @@ function adoptLive(e, ev) {
     serial(r.id, () => db.update(r.id, (cur) => {   // 待っている間に届いていた、ほかの端末の版も、ここで合わせる
       if (!cur || !cur.live) return null;
       delete cur.live; delete cur.pull; delete cur.pullTo;   // 届いた版をいっしょに保存したときは、停止した時刻（仮）も入っている
-      const list = extraOf(e, r.id); if (!list.length) return cur;
+      const list = extraEnd(e); if (!list.length) return cur;
       const { n, kept } = joinExtra(cur, cur.kept || [], list);
       if (kept.length) n.kept = kept;
       bump(n, nextVer(n)); become(r, n); return n;
@@ -2478,6 +2478,8 @@ function addExtra(e, name, mod, s) {
 // 待っている記録に合わせる、ほかの端末の版（消す前の版は使わない）。
 // own：届いたあとに、この端末でメモ・写真を直した：直した記録の一部になっている。直すより前の削除が遅れて届いても、記録といっしょに残す（ふだんの記録では、届いた時点で合わせてあるので、同じ結果になる）
 const extraUse = (l, id) => rowList(l).filter((x) => x.s && (x.own || verOf(x.s) > goneAt(id))).map((x) => x.s), extraOf = (e, id) => extraUse(e.extra, id);
+// 取り込みが終わるときに合わせる版。記録そのものが消すのを待っている（保存の失敗などで、まだ消せていない）なら、このあとまるごと控えに入るので、届いていた版も全部残す
+const extraEnd = (e) => (verOf(e.r) <= goneAt(e.r.id) && !isBack(e.r) ? rowList(e.extra).filter((x) => x.s).map((x) => x.s) : extraOf(e, e.r.id));
 // 記録 n に、届いていた版の心拍とメモ・写真を合わせる。使わなかった版は kept に足す
 function joinExtra(n, kept, list) {
   for (const s of list) {
