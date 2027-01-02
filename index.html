@@ -938,10 +938,13 @@ const linkNow = new Map();    // 心拍計 → いまの接続番号
 // 接続番号は、アプリが起動するたびに0から始まる。番号が同じだけでは、同じ接続とは言えないので、iPhone 側のアプリが記録したときから動き続けている証拠もいる：
 // 画面がそのときのまま（same）か、記録を始めてからその行までの間の切断の時刻を、だれか1人の分でも覚えている
 function steadyLink(h, start, same) {
+  if (h.ok) return true;
   const id = h.k.slice(4), link = linkNow.get(id);
   if (link === undefined || !(same || [...linkEnds.values()].some((l) => l.some((x) => Array.isArray(x) && x[1] >= start && x[1] <= h.at)))) return false;
-  return link === h.link || (linkEnds.get(id) || []).some((x) => Array.isArray(x) && x[0] === h.link && x[1] >= h.at);
+  return link === h.link || outlived(h);
 }
+// その行の接続が切れた時刻が分かっていて、行を作ったあとだった：行の値は、切れる前の使い回しではない。切断の時刻は iPhone 側のアプリが終わると消えるので、分かった時に行へ印（ok）を付けて、行といっしょに保存する
+const outlived = (h) => (linkEnds.get(h.k.slice(4)) || []).some((x) => Array.isArray(x) && x[0] === h.link && x[1] >= h.at);
 const crossed = (h, ends) => Array.isArray(ends) && ends.some((x) => Array.isArray(x) && x[0] === h.link && h.t <= x[1] && x[1] < h.at);
 const secOf = (r, t) => Math.round((t - r.start) / 1000);
 // その行より前に切れていた。行のあと（停止まで）に新しい接続で測った心拍は、次の行がない最後の行だけ、同じ秒の実測として使う（次の行があれば、そちらに入っている）
@@ -950,8 +953,9 @@ const stale = (e, h, samples) => (secOf(e.r, h.t) !== h.off && (crossed(h, e.cut
 // その行を作ったあとにも、同じ接続で心拍を受けていた（行の値は、切れる前の使い回しではない）
 const alive = (h, samples) => samples.some(([t, id, , link]) => "ble:" + id === h.k && link === h.link && t >= h.at);
 function checkCuts(e, samples = []) {
-  const hit = (e.recent || []).filter((h) => stale(e, h, samples));
-  if (!hit.length) return;
+  const hit = (e.recent || []).filter((h) => !h.ok && stale(e, h, samples)), fine = e.old ? [] : (e.recent || []).filter((h) => !h.ok && !hit.includes(h) && outlived(h));
+  for (const h of fine) h.ok = 1;
+  if (!hit.length) { if (fine.length) notePulls(); return; }
   e.recent = e.recent.filter((h) => !hit.includes(h));
   for (const h of hit) blankRow(e.r, h.k, h.off, h.v, h.at, h);
   notePulls();
@@ -1186,7 +1190,7 @@ async function finishPull(e, lost) {
     n.stopped = e.to;   // 確定した印。心拍と同じ保存で書く
     if ((lost && unsolved(e)) || doubt.length) n.lost = true;   // 確かめられなかった分がある：確定版として扱わず、分かるように印を残す。持っている分は消さない
     // 切れる前の値の使い回しか、まだ確かめられない行（その秒に測った値なら、使い回しではない）：確かさを下げ、あとで切断が分かったら直せるように、記録といっしょに覚えておく
-    const guess = (e.recent || []).filter((h) => !isBlank(n, h.k, h.off) && secOf(n, h.t) !== h.off).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
+    const guess = (e.recent || []).filter((h) => !h.ok && !isBlank(n, h.k, h.off) && secOf(n, h.t) !== h.off).map((h) => ({ ...h, ...(lost ? { none: 1 } : {}) }));
     // 一部の心拍なしの記録では、空欄にした行の値（切れる前の使い回し・決められなかった値）を覚えておく：ほかの端末の未確定の版に同じ値があっても、戻さない
     if (n.lost) { for (const [k, off, v] of e.redo || []) if (isBlank(n, k, off)) noteCut(n, k, off, v); }
     if (guess.length || n.lost) { n.hr = { ...n.hr }; for (const k in n.hr) n.hr[k] = [...n.hr[k]]; }
@@ -1291,7 +1295,7 @@ function addPull(r, more) {
   pulls.set(r.id, { r, to: r.pullTo, seq: 0, old: true, whole: n.whole === true, tail: Number(n.tail) || 0, recent: rowList(n.recent).filter(isObj), redo: rowList(n.redo).filter(Array.isArray), got: isObj(n.got) ? n.got : undefined, extra: rowList(n.extra).filter((x) => isObj(x) && typeof x.name === "string" && (!x.s || (isObj(x.s) && Array.isArray(x.s.t) && isObj(x.s.hr)))), ...more });
 }
 // 記録の途中の保存。停止したときの保存が、どこにもできなかったときのために、直前の行に使った心拍も同じ保存に入れておく（live：停止していない印）
-const recentOf = (r) => [...athletes.values()].flatMap((a) => (a.recent || []).filter((h) => h.r === r).map((h) => ({ k: a.key, off: h.off, at: h.at, t: h.t, link: h.link, v: h.v })));
+const recentOf = (r) => [...athletes.values()].flatMap((a) => (a.recent || []).filter((h) => h.r === r).map((h) => { const x = { k: a.key, off: h.off, at: h.at, t: h.t, link: h.link, v: h.v }; return outlived(x) ? { ...x, ok: 1 } : x; }));
 const saveLive = (r) => db.put(NATIVE ? { ...r, live: { recent: recentOf(r), redo: liveRedo } } : r).catch(() => {});
 // 停止の保存が、どこにもできていなかった記録：iPhone 側の控えが残っていれば、停止した時刻までを取り込んで確定する。
 // 心拍の行がなくなっていても、停止した時刻か切断の時刻が残っていれば（iPhone 側が停止の知らせを受けた印）、それで切れる前の値の使い回しを除いて「一部の心拍なし」で確定する。
