@@ -3041,7 +3041,7 @@ function settle(id, ask) {
       return;
     }
     const me = plain(s), mine = sig(me), done = [];
-    let hold = false, top = 0, heart = 0;
+    let hold = false, top = 0, heart = 0;   // top：iCloud にある、いちばん新しいファイル
     for (const x of live) {
       if (cloud.seen.has(x.name) && cloud.seen.get(x.name).mod !== x.mod) cloud.seen.delete(x.name);   // 読んだあとで（読んでいる間に）中身が変わった
       const g = cloud.seen.get(x.name);
@@ -3052,7 +3052,7 @@ function settle(id, ask) {
       }
       const h = cloud.seen.get(x.name);
       if (!h) { hold = true; if (ask) cloudWant(x.name); else if (!reading()) cloudAgain(); continue; }
-      if (!h.keep) { top = Math.max(top, x.t); done.push(x); }
+      top = Math.max(top, x.t); if (!h.keep) done.push(x);
     }
     if (!hold) tidyAlt(id);
     if (!hold && s.orig) s = await origBack(s, me, live, mine);
@@ -3060,11 +3060,13 @@ function settle(id, ask) {
     if (!hold && !kept.room) { s = { ...s }; bump(s, nextVer(s, true)); await db.put(s); cloudSend(s); cloudAgain(); return; }   // 元データを削除の印より新しい時刻で送れるように、本体の版を先に進める
     const at = live.find((x) => x.name === fileOf(s));
     if (hold && (at || !cloud.out.has(id))) return;   // 人が直した版（送ったのに一覧にない）は、新しい名前が決まっているので送り直してよい
+    // 本体は、残してある元データより、また記録を戻した時刻より、いつも新しくする。古いままだと、その間に削除があったことを知っている端末に、消す前の版として片づけられ、送る・片づけるをくり返す
+    if (!isBack(s)) top = Math.max(top, (s.re || 0) + 1);
     if (!hold && (!at || verOf(s) < top || cloud.seen.get(at.name).sig !== mine)) {
       if (at || verOf(s) < top || broken(fileOf(s), s)) {   // いちばん新しい版が手元と同じ中身なら、その時刻に合わせるだけ。ちがえば（同じ名前のファイルがこわれていて読めないときも）、使われていない名前で送る
         const twin = live.find((x) => x.t === top && cloud.seen.get(x.name)?.sig === mine);
         if (!twin && (!at && broken(fileOf(s), s) ? !mayAlt(id, mine) : tooOften(id, mine))) { renderCloud(); cloudAgain(); return; }
-        s = { ...s }; bump(s, twin ? twin.t : nextVer(s)); await db.put(s);
+        s = { ...s }; bump(s, twin ? twin.t : Math.max(nextVer(s), top)); await db.put(s);
         if (!twin) cloudSend(s); else return finish(s, twin);
       } else cloudSend(s);
       return;
@@ -3116,7 +3118,7 @@ async function origBack(s, me, live, mine) {
   const back = need.filter((k) => !at.has(heartKey(plain(k))));
   if (!back.length && need.length === s.orig.length) return s;
   const n = { ...s, orig: need.filter((k) => !back.includes(k)) }; if (!n.orig.length) delete n.orig;
-  if (back.length) { n.kept = s.kept || []; for (const k of back) n.kept = addKept(n.kept, withNote({ ...k, updatedAt: verOf(k) }, s)); }
+  if (back.length) { n.kept = s.kept || []; back.forEach((k, i) => { n.kept = addKept(n.kept, withNote({ ...k, updatedAt: verOf(s) - 1 - i }, s)); }); }   // 元の時刻のままだと、その後の削除を知っている端末に、また片づけられる：本体のすぐ手前に置く
   await db.put(n);
   return n;
 }
@@ -3138,7 +3140,8 @@ async function sendKept(s, me, live, mine, hold) {
     ok = false;
     if (at || (same.length && !body)) continue;
     let t = Math.min(verOf(k), verOf(s) - 1);
-    if (t <= goneAt(s.id) || t <= near) {   // 前の削除の印より古い時刻では、ほかの端末に片づけられる
+    const cleared = !same.length && [...cloud.seen].some(([n, v]) => v.sig === g && n.startsWith(s.id + "__"));   // 一度送ったのに、なくなっている：この端末がまだ知らない削除より古い時刻だった
+    if (t <= goneAt(s.id) || t <= near || cleared) {   // 前の削除の印より古い時刻では、ほかの端末に片づけられる
       if (hold) continue;   // もう送ってあるかもしれない（名前は本体の版で変わる）：iCloud の版を全部読んでから決める
       t = verOf(s) - 1;
     }
