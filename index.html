@@ -874,7 +874,7 @@ window.__nativeHR = (ev) => {
     case "samples": backfill(ev); break;
     case "cloud":
       if (!cloud.on) break;
-      cloud.state = ev.state;
+      cloud.state = ev.state; if (ev.state !== "checking") lists++;
       if (ev.state === "ready" && Array.isArray(ev.items)) cloudMerge(ev.items);
       renderCloud(); break;
     case "cloudItem": { const at = cloud.on ? replyOf(ev) : null; if (at) cloudReceive(ev.name, ev.json, at); break; }
@@ -2921,11 +2921,17 @@ function cloudForget(id, ver, seen) {
   cloudDels[id] = t; writeCloudDels(); noteGone(id, t);
   if (cloud.on && cloud.state === "ready") native({ cmd: "cloudDel", id: String(id), t: String(t) });
 }
-function cloudStart() { if (NATIVE && cloud.on) native({ cmd: "cloudStart" }); }
+// 一覧を頼む。一覧の返事も、届かないことがある：10秒待っても届かなければ、間をあけて（cloudAgain）、届くまで頼み直す
+let lists = 0;   // 届いた一覧（使えないという知らせも入れる）の数
+function cloudStart() {
+  if (!NATIVE || !cloud.on) return;
+  native({ cmd: "cloudStart" });
+  const n = lists; setTimeout(() => { if (n === lists) cloudAgain(); }, 10000);
+}
 function setCloud(on) {
   cloud.on = on;
   try { localStorage.setItem(CLOUD_KEY, on ? "on" : "off"); } catch {}
-  if (on) { cloud.state = "checking"; native({ cmd: "cloudStart" }); }
+  if (on) { cloud.state = "checking"; cloudStart(); }
   else { cloud.state = "off"; cloud.waiting.clear(); reqFrom = reqNo; cloud.sent.clear(); cloud.again = null; cloud.check = []; nextWatch(); native({ cmd: "cloudStop" }); }   // 待っていた返事はもう受け取らない。次にオンにしたとき、必要な分を頼み直す
   renderCloud();
 }
