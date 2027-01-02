@@ -3166,7 +3166,7 @@ async function sendKept(s, me, live, mine, hold) {
   await db.put(n);
   return { s: n, ok, room };
 }
-// 届いたが、まだ端末に保存できていない中身（保存先の不調・まだ読めない控えがあるなど）。やり直すまでの間に、iCloud のファイルが消える・別の中身に変わることがあるので、保存できるまで持っておく（新しい20件まで）。
+// 届いたが、まだ端末に保存できていない中身（保存先の不調・まだ読めない控えがあるなど）。やり直すまでの間に、iCloud のファイルが消える・別の中身に変わることがあるので、保存できるまで持っておく（新しい20件・合わせて約30MBまで）。
 // 間をあけてやり直す（5秒、10秒、20秒…、最大1分おき）。あとから読み直した同じ中身を先に保存できたら、いらなくなる
 const undone = new Map();   // 名前と中身の印 → [名前, 中身, 要求の情報]
 let undoneT = 0, undoneWait = 5000;
@@ -3247,7 +3247,8 @@ async function cloudReceive(name, json, at) {
   if (!used) uncount(name);   // 保存先の不調などで、まだ入れられなかった：入れられるようになったら、すぐに読む
   if (wait || undone.size) {   // やり直しのときは now でない（読んでから時間がたっている）：いまのファイルは、別に読んで確かめる
     const key = name + "|" + hashOf(json);
-    if (wait) { undone.set(key, [name, json, { ...at, now: false }]); for (const k of [...undone.keys()].slice(0, Math.max(0, undone.size - 20))) undone.delete(k); retryUndone(); } else undone.delete(key);
+    undone.delete(key);
+    if (wait) { let sum = 0; undone.set(key, [name, json, { ...at, now: false }]); [...undone].reverse().forEach(([k, x], i) => { sum += x[1].length; if (i && (i >= 20 || sum > 3e7)) undone.delete(k); }); retryUndone(); }
   }
   await settle(id);
   nextCheck();
